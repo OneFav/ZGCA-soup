@@ -1,8 +1,7 @@
 import { stripSurfaceMarkup } from './markup-parser.js';
-import type { LlmClient, LlmMessage } from './llm-adapter.js';
+import { ModelCallError, type LlmClient, type LlmMessage } from './llm-adapter.js';
 import type {
   HostTurnResult,
-  HostVerdict,
   KeyFact,
   NormalizedTurtleSoupCase,
   QaHistoryEntry,
@@ -40,18 +39,7 @@ export function extractJsonObject(raw: string): Record<string, unknown> | null {
   return null;
 }
 
-function normalizeVerdict(raw: unknown): HostVerdict {
-  if (raw === 'yes' || raw === 'no' || raw === 'irrelevant' || raw === 'key') {
-    return raw;
-  }
-  const s = String(raw ?? '').toLowerCase();
-  if (s.includes('key') || s.includes('关键')) return 'key';
-  if (s.includes('yes') || s === '是') return 'yes';
-  if (s.includes('no') || s.includes('不')) return 'no';
-  return 'irrelevant';
-}
-
-function clampReply(reply: string, maxLen = 36): string {
+function clampReply(reply: string, maxLen = 25): string {
   const clean = reply.replace(/\s+/g, ' ').trim();
   if (clean.length <= maxLen) return clean;
   return `${clean.slice(0, maxLen - 1)}…`;
@@ -80,91 +68,6 @@ export function calculateGrade(
   return 'B';
 }
 
-/**
- * Offline deterministic fallback judge when no LLM is configured.
- * Matches keywords against key_facts, misconceptions, and bottom so local UI demos stay playable.
- */
-function fallbackJudge(
-  soup: NormalizedTurtleSoupCase,
-  question: string,
-  alreadyUnlocked: Set<string>,
-): HostTurnResult {
-  const q = question.toLowerCase();
-
-  for (const m of soup.misconceptions) {
-    const tokens = m.trigger
-      .split(/[\s、，,\/或]+/)
-      .map((t) => t.trim())
-      .filter((t) => t.length >= 2);
-    if (tokens.some((t) => q.includes(t.toLowerCase()))) {
-      return {
-        verdict: 'no',
-        reply: clampReply(m.nudge, 34),
-        newly_unlocked_fact_ids: [],
-        auto_solved: false,
-      };
-    }
-  }
-
-  const newlyUnlocked: string[] = [];
-  for (const kf of soup.key_facts) {
-    if (alreadyUnlocked.has(kf.id)) continue;
-    const segments = kf.fact
-      .replace(/[，。！？、；：“”‘’（）()]/g, ' ')
-      .split(/\s+/)
-      .filter((s) => s.length >= 2);
-    let hits = 0;
-    for (const seg of segments) {
-      for (let i = 0; i <= seg.length - 2; i++) {
-        const bi = seg.slice(i, i + 2);
-        if (q.includes(bi.toLowerCase())) {
-          hits++;
-          break;
-        }
-      }
-    }
-    if (hits >= 2 || (segments.length <= 2 && hits >= 1)) {
-      newlyUnlocked.push(kf.id);
-    }
-  }
-
-  if (newlyUnlocked.length > 0) {
-    const nextUnlocked = new Set([...alreadyUnlocked, ...newlyUnlocked]);
-    const allSolved = soup.key_facts.every((f) => nextUnlocked.has(f.id));
-    return {
-      verdict: 'key',
-      reply: allSolved ? '全部核心线索已命中，真相呼之欲出！' : '是！非常关键，你已经摸到核心了！',
-      newly_unlocked_fact_ids: newlyUnlocked,
-      auto_solved: allSolved,
-    };
-  }
-
-  // Soft check against bottom text
-  const bottomClean = soup.bottom.replace(/[，。！？、；：\s]/g, '');
-  let bottomHits = 0;
-  for (let i = 0; i <= q.length - 2; i++) {
-    const bi = q.slice(i, i + 2);
-    if (!/[吗呢啊吧是不有没有什么怎么为什么]/.test(bi) && bottomClean.includes(bi)) {
-      bottomHits++;
-    }
-  }
-  if (bottomHits >= 2) {
-    return {
-      verdict: 'yes',
-      reply: '是，方向不错，顺着这个细节深挖。',
-      newly_unlocked_fact_ids: [],
-      auto_solved: false,
-    };
-  }
-
-  return {
-    verdict: 'no',
-    reply: '不是这样，换个角度重新审视汤面吧。',
-    newly_unlocked_fact_ids: [],
-    auto_solved: false,
-  };
-}
-
 export class HostEngine {
   constructor(private readonly llm: LlmClient) {}
 
@@ -189,36 +92,29 @@ export class HostEngine {
       `【汤面】\n${stripSurfaceMarkup(soup.surface)}`,
       `【完整汤底（严禁提前剧透）】\n${soup.bottom}`,
       `【核心真相节点 key_facts】\n${factsBlock}`,
-      `【常见误区轻引导】\n${misconceptionsBlock}`,
+      `【常见误区（结合完整问意判断）】\n${misconceptionsBlock}`,
       '',
       '【主持铁律】',
       '1. 只输出一个合法 JSON 对象，不要输出任何额外解释或 Markdown。',
       '2. 字段格式严格为：',
       '   {"verdict":"yes|no|irrelevant|key","reply":"不超过25字的俏皮/有氛围感短回","newly_unlocked_fact_ids":["f1"],"auto_solved":false}',
-      '3. verdict 含义：yes=是；no=不是；irrelevant=无关/不重要；key=是，且命中了未解锁的关键真相！',
-      '4. 只有当玩家的提问/推理明确触及某个「未解锁」key_fact 的核心含义时，才将其 id 加入 newly_unlocked_fact_ids，并将 verdict 设为 "key"。',
-      '5. reply 必须 <= 25 个汉字，严禁泄露玩家尚未猜到的汤底细节！',
-      '6. 当所有核心 key_facts 都已解锁，或玩家已基本完整还原真相时，将 auto_solved 设为 true。',
+      '3. 每轮都按完整汤底判断当前问题的实际含义。历史问答只用于理解指代和追问，与汤底冲突时以汤底为准。',
+      '4. 汤底直接支持或可明确推知的回答 yes，包括近义说法、上位概念、主题关联。问到正确的大方向就肯定，不要求玩家已经猜出具体反转。',
+      '5. 与汤底矛盾的回答 no。汤底没有设定且无法推断的细节回答 irrelevant。请特别留意否定和反问。',
+      '6. 只有明确猜中尚未解锁的具体核心事实时才回答 key，并列出相应 id。其余判定的 newly_unlocked_fact_ids 一律为空数组。',
+      '7. reply 用不超过 25 个汉字直接回应当前问题，与 verdict 一致。只确认或否定玩家已经问到的内容。泛问是否有关时只需回答“是，有关。”或相应的否定，不主动给提示或点出证据。',
+      '8. 只有玩家基本完整还原真相或解锁全部关键事实时，才将 auto_solved 设为 true。',
     ].join('\n');
   }
 
   buildHistoryMessages(history: QaHistoryEntry[], question: string): LlmMessage[] {
-    const recent = history.slice(-MAX_HISTORY_TURNS);
-    const messages: LlmMessage[] = [];
-    for (const item of recent) {
-      messages.push({ role: 'user', content: item.question });
-      messages.push({
-        role: 'assistant',
-        content: JSON.stringify({
-          verdict: item.verdict,
-          reply: item.reply,
-          newly_unlocked_fact_ids: item.unlockedFactIds,
-          auto_solved: false,
-        }),
-      });
-    }
-    messages.push({ role: 'user', content: question });
-    return messages;
+    const recent = history.slice(-MAX_HISTORY_TURNS).map(({ question, verdict, reply }) => ({
+      question, verdict, reply,
+    }));
+    const content = recent.length
+      ? JSON.stringify({ 历史问答: recent, 当前提问: question })
+      : question;
+    return [{ role: 'user', content }];
   }
 
   async evaluateQuestion(
@@ -230,66 +126,37 @@ export class HostEngine {
   ): Promise<HostTurnResult> {
     const system = this.buildSystemPrompt(soup, unlockedIds);
     const messages = this.buildHistoryMessages(history, question);
-    const validIds = new Set(soup.key_facts.map((f) => f.id));
-
+    let raw: string;
     try {
-      const raw = await this.llm.complete({
-        system,
-        messages,
-        maxTokens: 180,
-        temperature: 0.35,
-        signal,
-      });
-
-      const parsed = extractJsonObject(raw);
-      if (parsed) {
-        const newly = Array.isArray(parsed.newly_unlocked_fact_ids)
-          ? parsed.newly_unlocked_fact_ids
-              .map((x) => String(x))
-              .filter((id) => validIds.has(id) && !unlockedIds.has(id))
-          : [];
-
-        let verdict = normalizeVerdict(parsed.verdict);
-        if (newly.length > 0) verdict = 'key';
-
-        const nextUnlocked = new Set([...unlockedIds, ...newly]);
-        const allFactsDone = soup.key_facts.every((f) => nextUnlocked.has(f.id));
-        const autoSolved = Boolean(parsed.auto_solved) || allFactsDone;
-        const reply = clampReply(
-          typeof parsed.reply === 'string' && parsed.reply.trim()
-            ? parsed.reply
-            : verdict === 'key'
-              ? '是！非常关键的突破！'
-              : verdict === 'yes'
-                ? '是。'
-                : verdict === 'no'
-                  ? '不是。'
-                  : '这和真相无关。',
-          36,
-        );
-
-        return {
-          verdict,
-          reply,
-          newly_unlocked_fact_ids: newly,
-          auto_solved: autoSolved,
-        };
-      }
-
-      // Fault-tolerant fallback if model replied in plain text instead of JSON
-      if (raw.trim().length > 0) {
-        return {
-          verdict: normalizeVerdict(raw),
-          reply: clampReply(raw, 36),
-          newly_unlocked_fact_ids: [],
-          auto_solved: false,
-        };
-      }
-    } catch {
-      // Fall through to deterministic local fallback
+      raw = await this.llm.complete({ system, messages, maxTokens: 2048, signal });
+    } catch (err) {
+      if (err instanceof ModelCallError) throw err;
+      throw new ModelCallError('主持模型暂时无法回答，请检查模型连接后重试。');
     }
 
-    return fallbackJudge(soup, question, unlockedIds);
+    const parsed = extractJsonObject(raw);
+    const verdict = parsed?.verdict;
+    const ids = parsed?.newly_unlocked_fact_ids;
+    const reply = parsed?.reply;
+    const autoSolved = parsed?.auto_solved;
+    const availableIds = new Set(soup.key_facts.filter(f => !unlockedIds.has(f.id)).map(f => f.id));
+    if (
+      (verdict !== 'yes' && verdict !== 'no' && verdict !== 'irrelevant' && verdict !== 'key') ||
+      typeof reply !== 'string' || !reply.trim() || typeof autoSolved !== 'boolean' ||
+      !Array.isArray(ids) || !ids.every(id => typeof id === 'string' && availableIds.has(id)) ||
+      (verdict === 'key') !== (ids.length > 0) ||
+      (autoSolved && (verdict === 'no' || verdict === 'irrelevant'))
+    ) {
+      throw new ModelCallError('主持模型未返回有效判定，请重新提问。');
+    }
+
+    const newly = [...new Set<string>(ids)];
+    return {
+      verdict,
+      reply: clampReply(reply),
+      newly_unlocked_fact_ids: newly,
+      auto_solved: autoSolved || (newly.length > 0 && newly.length === availableIds.size),
+    };
   }
 
   async ask(

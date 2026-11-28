@@ -9,7 +9,7 @@
 - **Phase 1 — 极简游玩闭环**
   - 340px 悬浮抽屉小窗，一键唤起/收起，与主对话完全隔离。
   - 5 种卡片氛围主题（`classic` / `crimson` / `noir` / `note` / `rule`）+ 安全行内样式 DSL（`{red:...}`、`{mono:...}`、`{shake:...}` 等，纯文本节点防 XSS）。
-  - 独立 AI 主持引擎：复用 DSH 默认模型，结构化输出判定徽章 + ≤25 字氛围短回，驱动还原度进度条与已解锁线索板。
+  - 独立 AI 主持引擎：每次提问都由 DSH 默认模型结合完整汤底和最近问答判定。模型调用失败时可原样重试，本局进度和提问次数保持原值。
   - 断点续玩：支持同时挂起快汤与大汤，刷新不丢进度。
 - **Phase 2 — 作者创作、AI 试玩与 PR 自治**
   - 轻量化创作表单 + 实时卡片样式预览 + AI 协写润色。
@@ -26,7 +26,7 @@
 已构建的插件包内含客户端、主持服务和 18 道可离线读取的汤。可以直接在终端安装到 Web profile，然后启动 DSH，点击右下角的 🐢。
 
 ```bash
-dsh plugin --profile web add https://github.com/OneFav/dsh-turtle-soup/releases/download/v0.1.0/onefav-dsh-turtle-soup-0.1.0.tgz
+dsh plugin --profile web add https://github.com/OneFav/dsh-turtle-soup/releases/download/v0.1.1/onefav-dsh-turtle-soup-0.1.1.tgz
 dsh web
 ```
 

@@ -596,7 +596,6 @@ export function TurtleSoupOverlay(props: OverlayProps) {
     e?.preventDefault();
     if (!session || !question.trim() || loading) return;
     const q = question.trim();
-    setQuestion('');
     setLoading(true);
     setErrorMsg(null);
     try {
@@ -604,6 +603,7 @@ export function TurtleSoupOverlay(props: OverlayProps) {
         method: 'POST',
         body: JSON.stringify({ caseId: session.caseId, question: q }),
       });
+      setQuestion('');
       setSession(data.session);
       saveLocalSessionSnapshot(data.session);
       if (data.session.status === 'solved' && !data.session.revealData) {

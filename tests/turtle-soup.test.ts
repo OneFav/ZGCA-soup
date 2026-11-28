@@ -3,7 +3,7 @@ import { Readable } from 'node:stream';
 import os from 'node:os';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   containsRawHtml,
   parseSurfaceMarkup,
@@ -14,7 +14,7 @@ import { HostEngine, calculateGrade, extractJsonObject } from '../plugin/src/hos
 import { PlaytestEngine } from '../plugin/src/playtest-engine.js';
 import { validateYamlDraft } from '../plugin/src/github-pr.js';
 import { createTurtleSoupHandler } from '../plugin/src/index.js';
-import type { LlmClient } from '../plugin/src/llm-adapter.js';
+import { createDshLlmClient, ModelCallError, type LlmClient, type LlmCompleteRequest } from '../plugin/src/llm-adapter.js';
 import { validateAllCases } from '../scripts/validate-cases.js';
 import { buildIndex } from '../scripts/build-index.js';
 import { renderPrPreviewMarkdown } from '../scripts/render-pr-preview.js';
@@ -121,6 +121,45 @@ describe('HostEngine & PlaytestEngine', () => {
     expect(['S', 'A', 'B']).toContain(revRes.reveal.grade);
   });
 
+  const judgeDist = fs.mkdtempSync(path.join(os.tmpdir(), 'soup-judge-dist-'));
+  beforeAll(() => { buildIndex({ outDir: judgeDist }); });
+
+  it('asks the model on every turn, including a repeated question with a wrong historical verdict', async () => {
+    const store = new CaseStore({ localDistDir: judgeDist, disableRemote: true, dataDir: judgeDist });
+    const soup = (await store.getCaseById('club-1-1-birthday-notebook'))!;
+    const question = '与基督教有关吗？';
+    const complete = vi.fn(async (_req: LlmCompleteRequest) => JSON.stringify({
+      verdict: 'yes', reply: '是。', newly_unlocked_fact_ids: [], auto_solved: false,
+    }));
+    const engine = new HostEngine({ mode: 'dsh-llm', complete });
+    let session = store.createInitialSession(soup);
+    session.history.push({ id: 'legacy', question, verdict: 'no', reply: '不是。', timestamp: 1, unlockedFactIds: [] });
+    for (let i = 0; i < 2; i++) {
+      const result = await engine.ask(soup, session, question);
+      expect(result.turn.verdict).toBe('yes');
+      expect(result.session.progress).toBe(0);
+      session = result.session;
+    }
+    expect(complete).toHaveBeenCalledTimes(2);
+    const req = complete.mock.calls[0][0];
+    expect(req.system).toContain(soup.bottom);
+    expect(req.messages.at(-1)?.content).toContain(question);
+    expect(req.messages.at(-1)?.content).toContain('不是。');
+  });
+
+  it.each([
+    '不一定，可能有关。',
+    '{"verdict":"unknown","reply":"不一定","newly_unlocked_fact_ids":[],"auto_solved":false}',
+    '{"verdict":"no","reply":"不是","newly_unlocked_fact_ids":["f1"],"auto_solved":false}',
+    '{"verdict":"yes","reply":"是","newly_unlocked_fact_ids":[],"auto_solved":"false"}',
+    '{"verdict":"key","reply":"是","newly_unlocked_fact_ids":["unknown"],"auto_solved":false}',
+  ])('rejects unusable model output instead of guessing a verdict: %s', async raw => {
+    const store = new CaseStore({ localDistDir: judgeDist, disableRemote: true, dataDir: judgeDist });
+    const soup = (await store.getCaseById('midnight-elevator'))!;
+    const engine = new HostEngine({ mode: 'dsh-llm', complete: async () => raw });
+    await expect(engine.evaluateQuestion(soup, [], new Set(), '是因为下雨吗？')).rejects.toThrow(ModelCallError);
+  });
+
   it('runs PlaytestEngine dual-role blind test and validates draft YAML', async () => {
     const offlineLlm: LlmClient = {
       mode: 'offline-fallback',
@@ -132,10 +171,36 @@ describe('HostEngine & PlaytestEngine', () => {
     const assisted = await pt.assistDraft('一个人半夜听到敲门声却没人', 'OneFav');
     expect(validateYamlDraft(assisted.yaml).ok).toBe(true);
 
-    const report = await pt.runPlaytest(assisted.yaml, 4);
+    await expect(pt.runPlaytest(assisted.yaml, 4)).rejects.toThrow(ModelCallError);
+    const online = new PlaytestEngine({
+      mode: 'dsh-llm',
+      async complete({ system }) {
+        if (system.includes('完整汤底')) {
+          return JSON.stringify({ verdict: 'yes', reply: '是。', newly_unlocked_fact_ids: [], auto_solved: false });
+        }
+        return '线索跟时间有关吗？';
+      },
+    });
+    const report = await online.runPlaytest(assisted.yaml, 4);
     expect(report.roundsPlayed).toBeGreaterThan(0);
     expect(report.transcript.length).toBe(report.roundsPlayed);
     expect(report.summary.length).toBeGreaterThan(5);
+  });
+});
+
+describe('DSH model stream', () => {
+  it.each(['error', 'aborted', 'max-tokens', 'missing-finish'])('rejects a %s stream even after plausible text', async kind => {
+    const llm = createDshLlmClient({
+      agentDefaultModel: { currentSelection: () => ({ provider: 'test', model: 'test-model' }) },
+      llm: {
+        async *stream() {
+          yield { type: 'text-delta', text: '{"verdict":"yes"}' };
+          if (kind !== 'missing-finish') yield { type: 'finish', reason: { kind } };
+        },
+      },
+    });
+    await expect(llm.complete({ system: '主持', messages: [{ role: 'user', content: '有关吗？' }] }))
+      .rejects.toThrow(ModelCallError);
   });
 });
 
@@ -149,14 +214,8 @@ describe('HTTP API Router (/api/turtle-soup/*)', () => {
       dataDir: path.join(tmpDist, 'data'),
       disableRemote: true,
     });
-    const offlineLlm: LlmClient = {
-      mode: 'offline-fallback',
-      async complete() {
-        throw new Error('NO_LLM_AVAILABLE');
-      },
-    };
-
-    const handler = createTurtleSoupHandler({ store, llm: offlineLlm });
+    const complete = vi.fn<LlmClient['complete']>();
+    const handler = createTurtleSoupHandler({ store, llm: { mode: 'dsh-llm', complete } });
 
     const callApi = async (method: string, url: string, body?: unknown) => {
       const payload = body !== undefined ? JSON.stringify(body) : '';
@@ -191,6 +250,16 @@ describe('HTTP API Router (/api/turtle-soup/*)', () => {
     });
     expect(start.json.session.caseId).toBe('midnight-elevator');
 
+    complete.mockRejectedValueOnce(new ModelCallError('主持模型无法认证，请检查模型凭据后重试。', 503));
+    const failed = await callApi('POST', '/api/turtle-soup/session/ask', {
+      caseId: 'midnight-elevator', question: '他身高较矮吗？',
+    });
+    expect(failed.status).toBe(503);
+    expect(failed.json.turn).toBeUndefined();
+    expect(store.getSession('midnight-elevator')).toEqual(start.json.session);
+    complete.mockResolvedValueOnce(JSON.stringify({
+      verdict: 'key', reply: '是，身高很关键。', newly_unlocked_fact_ids: ['f1'], auto_solved: false,
+    }));
     const ask = await callApi('POST', '/api/turtle-soup/session/ask', {
       caseId: 'midnight-elevator',
       question: '他是不是身高较矮，手够不到20楼按钮？',

@@ -1,6 +1,6 @@
 {
   "name": "@onefav/dsh-turtle-soup",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "DSH Turtle Soup Community plugin — lightweight lateral thinking widget, AI host, author playtest & GitHub PR community",
   "type": "module",
   "main": "lib/index.js",

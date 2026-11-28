@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { CaseStore } from './case-store.js';
 import { GitHubCommunityService, validateYamlDraft } from './github-pr.js';
 import { HostEngine } from './host-engine.js';
-import { createDshLlmClient, type LlmClient } from './llm-adapter.js';
+import { createDshLlmClient, ModelCallError, type LlmClient } from './llm-adapter.js';
 import { PlaytestEngine } from './playtest-engine.js';
 import type { ReactionSubmitRequest, SubmitPrRequest } from './types.js';
 
@@ -94,6 +94,7 @@ export function createTurtleSoupHandler(options?: {
         return sendJson(res, 200, {
           ok: true,
           llmMode: llm.mode,
+          judgeMode: 'model-only',
           caseCount: localSummary.total,
         });
       }
@@ -259,7 +260,7 @@ export function createTurtleSoupHandler(options?: {
 
       return sendJson(res, 404, { error: `Unknown endpoint: ${method} ${subPath}` });
     } catch (err) {
-      return sendJson(res, 500, {
+      return sendJson(res, err instanceof ModelCallError ? err.status : 500, {
         error: err instanceof Error ? err.message : String(err),
       });
     }

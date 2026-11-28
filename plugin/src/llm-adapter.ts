@@ -16,12 +16,29 @@ export interface LlmClient {
   readonly mode: 'dsh-llm' | 'http-api' | 'offline-fallback';
 }
 
+export class ModelCallError extends Error {
+  constructor(message: string, readonly status = 502) {
+    super(message);
+  }
+}
+
 interface DshStreamChunk {
-  type?: string;
+  type: string;
   text?: string;
-  delta?: string;
-  content?: string;
-  finish?: { kind?: string; failure?: { message?: string } };
+  reason?: { kind: string; failure?: { code?: string; status?: number } };
+}
+
+function modelFailure(code?: string, status?: number): ModelCallError {
+  if (code === 'MISSING_CREDENTIAL' || status === 401 || status === 403) {
+    return new ModelCallError('主持模型无法认证，请检查模型凭据后重试。', 503);
+  }
+  if (code === 'NO_ADAPTER' || code === 'UNKNOWN_MODEL') {
+    return new ModelCallError('主持模型尚不可用，请在 DSH 中确认所选模型后重试。', 503);
+  }
+  if (status === 429) {
+    return new ModelCallError('主持模型请求过于频繁，请稍后重试。', 503);
+  }
+  return new ModelCallError('主持模型调用失败，请检查模型连接后重试。');
 }
 
 interface DshLlmServiceLike {
@@ -99,62 +116,41 @@ export function createDshLlmClient(
 
   const callViaDsh = async (req: LlmCompleteRequest): Promise<string> => {
     const llm = getLlm();
-    if (!llm) throw new Error('DSH LLM service is not mounted');
+    if (!llm) throw modelFailure('NO_ADAPTER');
     const route = await resolveRoute();
-    if (!route) throw new Error('No default DSH model route available');
+    if (!route) throw modelFailure('UNKNOWN_MODEL');
 
-    const dshMessages = req.messages.map((m) =>
-      m.role === 'user'
-        ? {
-            role: 'user',
-            content: [{ type: 'text', text: m.content }],
-            source: { kind: 'dsh-turtle-soup' },
-          }
-        : {
-            role: 'assistant',
-            content: [{ type: 'text', text: m.content }],
-          },
-    );
-
-    const streamIter = llm.prepareCall
-      ? await (async () => {
-          const call = await llm.prepareCall!(
-            {
-              provider: route.provider,
-              model: route.model,
-              maxTokens: req.maxTokens ?? 220,
-            },
-            req.signal,
-          );
-          return call.stream({
-            ...call.config,
-            messages: dshMessages,
-            system: req.system,
-            purpose: 'turtle-soup',
-            signal: req.signal,
-          });
-        })()
-      : llm.stream!({
-          provider: route.provider,
-          model: route.model,
-          maxTokens: req.maxTokens ?? 220,
-          messages: dshMessages,
-          system: req.system,
-          purpose: 'turtle-soup',
-          signal: req.signal,
-        });
+    const request = {
+      messages: req.messages.map(m => ({
+        role: m.role,
+        content: [{ type: 'text', text: m.content }],
+      })),
+      system: req.system,
+      purpose: 'turtle-soup',
+      signal: req.signal,
+    };
+    const config = { ...route, maxTokens: req.maxTokens ?? 220 };
+    const call = await llm.prepareCall?.(config, req.signal);
+    const stream = call
+      ? call.stream({ ...call.config, ...request })
+      : llm.stream!({ ...config, ...request });
 
     let output = '';
-    for await (const chunk of streamIter) {
-      if (chunk.type === 'text-delta' || chunk.type === 'text') {
-        output += chunk.delta ?? chunk.text ?? chunk.content ?? '';
-      } else if (typeof chunk.delta === 'string' && (!chunk.type || chunk.type.includes('text'))) {
-        output += chunk.delta;
-      } else if (typeof chunk.text === 'string' && (!chunk.type || chunk.type.includes('text'))) {
-        output += chunk.text;
-      } else if (chunk.finish?.kind === 'error' || chunk.finish?.kind === 'aborted') {
-        throw new Error(chunk.finish.failure?.message ?? 'DSH LLM stream failed');
+    let finished = false;
+    for await (const chunk of stream) {
+      if (chunk.type === 'text-delta') output += chunk.text ?? '';
+      if (chunk.type !== 'finish') continue;
+      const reason = chunk.reason;
+      if (reason?.kind === 'max-tokens') {
+        throw new ModelCallError('主持模型的回答被截断，请重新提问。');
       }
+      if (reason?.kind !== 'stop') {
+        throw modelFailure(reason?.failure?.code, reason?.failure?.status);
+      }
+      finished = true;
+    }
+    if (!finished || !output.trim()) {
+      throw new ModelCallError('主持模型未返回完整回答，请重试。');
     }
     return output.trim();
   };
@@ -184,34 +180,41 @@ export function createDshLlmClient(
       signal: req.signal,
     });
     if (!res.ok) {
-      throw new Error(`LLM HTTP ${res.status}: ${await res.text()}`);
+      throw modelFailure(undefined, res.status);
     }
     const data = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
+      choices?: Array<{ finish_reason?: string; message?: { content?: string } }>;
     };
-    return (data.choices?.[0]?.message?.content ?? '').trim();
+    const choice = data.choices?.[0];
+    if (choice?.finish_reason !== 'stop' || !choice.message?.content?.trim()) {
+      throw new ModelCallError('主持模型未返回完整回答，请重试。');
+    }
+    return choice.message.content.trim();
   };
 
-  const hasDsh = Boolean(getLlm());
   const hasHttp = Boolean(
     overrides?.apiKey || process.env.DEEPSEEK_API_KEY || process.env.OPENAI_API_KEY,
   );
 
   return {
-    mode: hasDsh ? 'dsh-llm' : hasHttp ? 'http-api' : 'offline-fallback',
+    get mode(): LlmClient['mode'] {
+      if (getLlm()) return 'dsh-llm';
+      return hasHttp ? 'http-api' : 'offline-fallback';
+    },
     async complete(req: LlmCompleteRequest): Promise<string> {
       if (getLlm()) {
         try {
           return await callViaDsh(req);
         } catch (err) {
-          if (hasHttp) return callViaHttp(req);
-          throw err;
+          if (err instanceof ModelCallError) throw err;
+          const failure = err as { code?: string; status?: number } | null;
+          throw modelFailure(failure?.code, failure?.status);
         }
       }
       if (hasHttp) {
         return callViaHttp(req);
       }
-      throw new Error('NO_LLM_AVAILABLE');
+      throw new ModelCallError('尚未连接主持模型，请配置可用模型后重试。', 503);
     },
   };
 }
