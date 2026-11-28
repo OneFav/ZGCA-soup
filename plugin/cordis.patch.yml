@@ -1,0 +1,8 @@
+# DSH bundle patch for @onefav/dsh-turtle-soup
+- insert:
+    - id: turtle-soup
+      name: '@onefav/dsh-turtle-soup'
+      config:
+        githubOwner: OneFav
+        githubRepo: dsh-turtle-soup
+        remoteBaseUrl: https://onefav.github.io/dsh-turtle-soup

@@ -1,0 +1,154 @@
+name: Publish Index & Create Discussions
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'cases/**'
+      - 'scripts/**'
+      - 'schema/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  discussions: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile || pnpm install
+
+      - name: Ensure GitHub Discussion exists for each case
+        continue-on-error: true
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const yaml = require('js-yaml');
+
+            const repoQuery = `
+              query($owner: String!, $repo: String!) {
+                repository(owner: $owner, name: $repo) {
+                  id
+                  discussionCategories(first: 25) {
+                    nodes { id name slug }
+                  }
+                  discussions(first: 100) {
+                    nodes { number url title body }
+                  }
+                }
+              }
+            `;
+
+            const repoData = await github.graphql(repoQuery, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+            });
+            const repoId = repoData.repository.id;
+            const categories = repoData.repository.discussionCategories.nodes;
+            const targetCategory =
+              categories.find((c) => c.slug === 'cases' || c.name.toLowerCase() === 'cases') ||
+              categories.find((c) => c.slug === 'general') ||
+              categories[0];
+
+            if (!targetCategory) {
+              core.warning('GitHub Discussions is not enabled or has no categories.');
+              return;
+            }
+
+            const discussionMap = {};
+            for (const d of repoData.repository.discussions.nodes) {
+              const m = d.body.match(/<!--\s*case-id:\s*([a-z0-9-]+)\s*-->/i) || d.title.match(/\[([a-z0-9-]+)\]/i);
+              if (m) discussionMap[m[1]] = { url: d.url, number: d.number };
+            }
+
+            const sizes = ['quick', 'standard', 'deep'];
+            for (const size of sizes) {
+              const dir = path.join('cases', size);
+              if (!fs.existsSync(dir)) continue;
+              for (const file of fs.readdirSync(dir)) {
+                if (!/\.ya?ml$/i.test(file)) continue;
+                const raw = yaml.load(fs.readFileSync(path.join(dir, file), 'utf8'));
+                if (!raw?.id || discussionMap[raw.id]) continue;
+
+                const body = [
+                  `<!-- case-id: ${raw.id} -->`,
+                  `## 🥣 ${raw.title}`,
+                  '',
+                  `- **作者**：@${raw.author}`,
+                  `- **规模**：\`${raw.size}\` | **分类**：${raw.category} | **难度**：${'★'.repeat(raw.difficulty)}`,
+                  '',
+                  '### 汤面',
+                  '',
+                  String(raw.surface).trim(),
+                  '',
+                  '> ⚠️ 评论区欢迎讨论推理心得与打分（👍 好喝 / 🎉 反转 / 🚀 烧脑），如需剧透汤底请使用 `<details>` 折叠块！',
+                ].join('\n');
+
+                const created = await github.graphql(
+                  `mutation($repoId: ID!, $catId: ID!, $title: String!, $body: String!) {
+                    createDiscussion(input: { repositoryId: $repoId, categoryId: $catId, title: $title, body: $body }) {
+                      discussion { number url }
+                    }
+                  }`,
+                  {
+                    repoId,
+                    catId: targetCategory.id,
+                    title: `[${raw.id}] ${raw.title}`,
+                    body,
+                  },
+                );
+                discussionMap[raw.id] = {
+                  url: created.createDiscussion.discussion.url,
+                  number: created.createDiscussion.discussion.number,
+                };
+              }
+            }
+
+            fs.mkdirSync('dist', { recursive: true });
+            fs.writeFileSync('dist/discussions.json', JSON.stringify(discussionMap, null, 2));
+
+      - name: Sync Discussions stats
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: pnpm run sync:stats
+
+      - name: Build static index & case JSONs
+        run: pnpm run build:index
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

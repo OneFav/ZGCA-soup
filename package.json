@@ -1,0 +1,26 @@
+{
+  "name": "dsh-turtle-soup-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "validate": "tsx scripts/validate-cases.ts",
+    "build:index": "tsx scripts/build-index.ts",
+    "preview:pr": "tsx scripts/render-pr-preview.ts",
+    "sync:stats": "tsx scripts/sync-stats.ts",
+    "build:plugin": "pnpm --filter @onefav/dsh-turtle-soup build",
+    "build": "pnpm run build:index && pnpm run build:plugin",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
+    "esbuild": "^0.25.0",
+    "js-yaml": "^4.1.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.9",
+    "@types/js-yaml": "^4.0.9",
+    "@types/node": "^22.13.10"
+  }
+}

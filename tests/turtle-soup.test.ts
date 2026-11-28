@@ -1,0 +1,205 @@
+import fs from 'node:fs';
+import { Readable } from 'node:stream';
+import os from 'node:os';
+import path from 'node:path';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { describe, expect, it } from 'vitest';
+import {
+  containsRawHtml,
+  parseSurfaceMarkup,
+  stripSurfaceMarkup,
+} from '../plugin/src/markup-parser.js';
+import { CaseStore } from '../plugin/src/case-store.js';
+import { HostEngine, calculateGrade, extractJsonObject } from '../plugin/src/host-engine.js';
+import { PlaytestEngine } from '../plugin/src/playtest-engine.js';
+import { validateYamlDraft } from '../plugin/src/github-pr.js';
+import { createTurtleSoupHandler } from '../plugin/src/index.js';
+import type { LlmClient } from '../plugin/src/llm-adapter.js';
+import { validateAllCases } from '../scripts/validate-cases.js';
+import { buildIndex } from '../scripts/build-index.js';
+import { renderPrPreviewMarkdown } from '../scripts/render-pr-preview.js';
+
+describe('Safe Inline Markup Parser', () => {
+  it('parses allowlisted tags and escaped braces cleanly', () => {
+    const res = parseSurfaceMarkup('凌晨 {mono:00:15}，\\{字面\\} {red:10楼} {shake:微笑}');
+    expect(res.errors).toHaveLength(0);
+    expect(res.nodes).toEqual([
+      { type: 'text', value: '凌晨 ' },
+      { type: 'styled', tag: 'mono', value: '00:15' },
+      { type: 'text', value: '，{字面} ' },
+      { type: 'styled', tag: 'red', value: '10楼' },
+      { type: 'text', value: ' ' },
+      { type: 'styled', tag: 'shake', value: '微笑' },
+    ]);
+    expect(stripSurfaceMarkup('凌晨 {mono:00:15}，{red:10楼}')).toBe('凌晨 00:15，10楼');
+  });
+
+  it('rejects unknown tags, nested tags, and detects raw HTML', () => {
+    expect(parseSurfaceMarkup('{script:alert(1)}').errors.length).toBeGreaterThan(0);
+    expect(parseSurfaceMarkup('{red:hello {mono:world}}').errors.length).toBeGreaterThan(0);
+    expect(parseSurfaceMarkup('{red:unclosed').errors.length).toBeGreaterThan(0);
+    expect(containsRawHtml('hello <script>alert(1)</script>')).toBe(true);
+    expect(containsRawHtml('hello {red:safe}')).toBe(false);
+  });
+});
+
+describe('Case Validation, Index Build & PR Preview', () => {
+  it('validates all 12 curated seed cases with zero issues', () => {
+    const res = validateAllCases();
+    expect(res.ok).toBe(true);
+    expect(res.checkedCount).toBeGreaterThanOrEqual(12);
+    expect(res.issues).toEqual([]);
+  });
+
+  it('builds dist/index.json without leaking bottom or key_facts', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-ts-dist-'));
+    const { indexItems, cases } = buildIndex({ outDir: tmpDir });
+    expect(indexItems.length).toBeGreaterThanOrEqual(12);
+    expect(cases.length).toBe(indexItems.length);
+
+    const rawIndex = JSON.parse(fs.readFileSync(path.join(tmpDir, 'index.json'), 'utf8'));
+    expect(rawIndex.cases[0].bottom).toBeUndefined();
+    expect(rawIndex.cases[0].key_facts).toBeUndefined();
+    expect(fs.existsSync(path.join(tmpDir, 'cases', 'midnight-elevator.json'))).toBe(true);
+  });
+
+  it('renders blind-play PR preview with spoiler details block', () => {
+    const md = renderPrPreviewMarkdown(['cases/quick/midnight-elevator.yaml']);
+    expect(md).toContain('<!-- dsh-turtle-soup-preview -->');
+    expect(md).toContain('午夜电梯');
+    expect(md).toContain('<details>');
+    expect(md).toContain('点击展开汤底');
+  });
+});
+
+describe('HostEngine & PlaytestEngine', () => {
+  it('extracts JSON from fenced markdown and calculates grades', () => {
+    const parsed = extractJsonObject('```json\n{"verdict":"key","reply":"命中核心"}\n```');
+    expect(parsed?.verdict).toBe('key');
+    expect(calculateGrade('solved', 100, 4, 0, 'quick')).toBe('S');
+    expect(calculateGrade('revealed', 40, 10, 2, 'quick')).toBe('B');
+  });
+
+  it('runs a full mocked HostEngine gameplay loop (ask -> hint -> reveal)', async () => {
+    const tmpDist = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-ts-game-'));
+    buildIndex({ outDir: tmpDist });
+
+    const mockLlm: LlmClient = {
+      mode: 'dsh-llm',
+      async complete() {
+        return JSON.stringify({
+          verdict: 'key',
+          reply: '是！非常关键，你发现了他的身高秘密！',
+          newly_unlocked_fact_ids: ['f1'],
+          auto_solved: false,
+        });
+      },
+    };
+
+    const store = new CaseStore({
+      localDistDir: tmpDist,
+      dataDir: path.join(tmpDist, 'data'),
+      disableRemote: true,
+    });
+    const soup = (await store.getCaseById('midnight-elevator'))!;
+    const engine = new HostEngine(mockLlm);
+
+    let session = store.createInitialSession(soup);
+    const askRes = await engine.ask(soup, session, '他是不是个子很矮够不到20楼按钮？');
+    session = askRes.session;
+    expect(askRes.turn.verdict).toBe('key');
+    expect(session.progress).toBe(50);
+    expect(session.unlockedFacts).toHaveLength(1);
+
+    const hintRes = await engine.getHint(soup, session);
+    session = hintRes.session;
+    expect(session.hintsRemaining).toBe(2);
+    expect(hintRes.hint.length).toBeGreaterThan(3);
+
+    const revRes = await engine.reveal(soup, session);
+    expect(revRes.reveal.bottom).toContain('雨伞');
+    expect(['S', 'A', 'B']).toContain(revRes.reveal.grade);
+  });
+
+  it('runs PlaytestEngine dual-role blind test and validates draft YAML', async () => {
+    const offlineLlm: LlmClient = {
+      mode: 'offline-fallback',
+      async complete() {
+        throw new Error('NO_LLM_AVAILABLE');
+      },
+    };
+    const pt = new PlaytestEngine(offlineLlm);
+    const assisted = await pt.assistDraft('一个人半夜听到敲门声却没人', 'OneFav');
+    expect(validateYamlDraft(assisted.yaml).ok).toBe(true);
+
+    const report = await pt.runPlaytest(assisted.yaml, 4);
+    expect(report.roundsPlayed).toBeGreaterThan(0);
+    expect(report.transcript.length).toBe(report.roundsPlayed);
+    expect(report.summary.length).toBeGreaterThan(5);
+  });
+});
+
+describe('HTTP API Router (/api/turtle-soup/*)', () => {
+  it('serves health, catalog, start, ask, hint, reveal and author endpoints', async () => {
+    const tmpDist = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-ts-http-'));
+    buildIndex({ outDir: tmpDist });
+
+    const store = new CaseStore({
+      localDistDir: tmpDist,
+      dataDir: path.join(tmpDist, 'data'),
+      disableRemote: true,
+    });
+    const offlineLlm: LlmClient = {
+      mode: 'offline-fallback',
+      async complete() {
+        throw new Error('NO_LLM_AVAILABLE');
+      },
+    };
+
+    const handler = createTurtleSoupHandler({ store, llm: offlineLlm });
+
+    const callApi = async (method: string, url: string, body?: unknown) => {
+      const payload = body !== undefined ? JSON.stringify(body) : '';
+      const req = Readable.from(payload ? [Buffer.from(payload)] : []) as unknown as IncomingMessage;
+      req.method = method;
+      req.url = url;
+      let statusCode = 200;
+      let rawBody = '';
+      const res = {
+        writeHead(code: number) {
+          statusCode = code;
+          return this;
+        },
+        end(chunk?: string | Buffer) {
+          if (chunk) rawBody += chunk.toString();
+        },
+      } as unknown as ServerResponse;
+      await handler(req, res);
+      return { status: statusCode, json: JSON.parse(rawBody) };
+    };
+
+    const health = await callApi('GET', '/api/turtle-soup/health');
+    expect(health.status).toBe(200);
+    expect(health.json.ok).toBe(true);
+    expect(health.json.caseCount).toBeGreaterThanOrEqual(12);
+
+    const cat = await callApi('GET', '/api/turtle-soup/catalog?size=quick');
+    expect(cat.json.cases.length).toBeGreaterThanOrEqual(6);
+
+    const start = await callApi('POST', '/api/turtle-soup/session/start', {
+      caseId: 'midnight-elevator',
+    });
+    expect(start.json.session.caseId).toBe('midnight-elevator');
+
+    const ask = await callApi('POST', '/api/turtle-soup/session/ask', {
+      caseId: 'midnight-elevator',
+      question: '他是不是身高较矮，手够不到20楼按钮？',
+    });
+    expect(ask.json.session.progress).toBeGreaterThan(0);
+
+    const rev = await callApi('POST', '/api/turtle-soup/session/reveal', {
+      caseId: 'midnight-elevator',
+    });
+    expect(rev.json.reveal.bottom).toContain('雨伞');
+  });
+});

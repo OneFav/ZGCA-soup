@@ -1,0 +1,113 @@
+name: Community Auto-Merge (Cases Only)
+
+on:
+  pull_request_review:
+    types: [submitted, dismissed]
+  check_suite:
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+
+env:
+  MIN_APPROVALS: '1'
+
+jobs:
+  auto-merge:
+    name: Verify Governance Rules & Squash Merge
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const minApprovals = Number(process.env.MIN_APPROVALS || '1');
+            let prNumber = context.payload.pull_request?.number;
+
+            if (!prNumber && context.payload.check_suite?.pull_requests?.length) {
+              prNumber = context.payload.check_suite.pull_requests[0].number;
+            }
+            if (!prNumber) {
+              core.info('No associated pull request found.');
+              return;
+            }
+
+            const { data: pr } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: prNumber,
+            });
+
+            if (pr.state !== 'open' || pr.draft) {
+              core.info('PR is not open or is draft; skipping.');
+              return;
+            }
+
+            // 1. Strict whitelist: ONLY cases/**/*.yaml changes may be auto-merged
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: prNumber,
+            });
+
+            if (files.length === 0) {
+              core.info('No changed files; skipping.');
+              return;
+            }
+
+            const allCasesOnly = files.every((f) =>
+              /^cases\/(quick|standard|deep)\/[a-z0-9]+(?:-[a-z0-9]+)*\.ya?ml$/.test(f.filename),
+            );
+            if (!allCasesOnly) {
+              core.info('PR touches files outside cases/{quick,standard,deep}/*.yaml; manual maintainer merge required.');
+              return;
+            }
+
+            // 2. Check reviews: >= MIN_APPROVALS non-author approvals and zero CHANGES_REQUESTED
+            const reviews = await github.paginate(github.rest.pulls.listReviews, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: prNumber,
+            });
+
+            const latestByReviewer = new Map();
+            for (const review of reviews) {
+              if (!review.user?.login || review.user.login === pr.user?.login) continue;
+              if (['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) {
+                latestByReviewer.set(review.user.login, review.state);
+              }
+            }
+
+            const states = [...latestByReviewer.values()];
+            if (states.includes('CHANGES_REQUESTED')) {
+              core.info('PR has unresolved CHANGES_REQUESTED; skipping auto-merge.');
+              return;
+            }
+            const approvalCount = states.filter((s) => s === 'APPROVED').length;
+            if (approvalCount < minApprovals) {
+              core.info(`Approvals (${approvalCount}) < MIN_APPROVALS (${minApprovals}); waiting.`);
+              return;
+            }
+
+            // 3. Check CI status on head SHA
+            const { data: checks } = await github.rest.checks.listForRef({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              ref: pr.head.sha,
+            });
+            const validateCheck = checks.check_runs.find((c) => c.name === 'Validate YAML & Markup DSL');
+            if (!validateCheck || validateCheck.status !== 'completed' || validateCheck.conclusion !== 'success') {
+              core.info('Validation check has not succeeded yet; waiting.');
+              return;
+            }
+
+            // 4. Perform Squash Merge
+            await github.rest.pulls.merge({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: prNumber,
+              merge_method: 'squash',
+              commit_title: `${pr.title} (#${prNumber})`,
+            });
+            core.info(`Successfully squash-merged PR #${prNumber}!`);

@@ -1,0 +1,37 @@
+id: "last-broadcast"
+title: "午夜电台的最后点歌"
+author: "OneFav"
+size: "standard"
+category: "脑洞"
+difficulty: 3
+tags: ["电台", "悬疑", "求救"]
+content_warning: []
+presentation:
+  theme: "rule"
+  font: "sans"
+  accent: "emerald"
+surface: |
+  凌晨 {mono:01:40}，深夜电台接到一位女听众的电话。
+  她语气温柔，说想为出差的丈夫点一首老歌，并念出了一串 {emerald:看似普通的祝福语}。
+  主持人听完后什么也没戳穿，只是照常放了歌。
+  二十分钟后，警方冲进了那位女听众的公寓，救下了她。
+bottom: |
+  女听众家中闯入了歹徒，她被挟持时借口打进深夜电台点歌，在祝福语里用藏头/谐音/暗号（或报出只有熟知电台规则的主持人能听懂的求助暗语及地址）暗中求救。
+  机智的主持人听出了求救信号，为了不打草惊蛇假装照常放歌，同时立刻通知导播报警。
+key_facts:
+  - id: "f1"
+    fact: "女听众当时正在家中遭到歹徒挟持，无法直接呼救"
+    weight: 35
+  - id: "f2"
+    fact: "她在点歌的祝福语中藏入了求救暗号和位置信息"
+    weight: 35
+  - id: "f3"
+    fact: "主持人识破暗号后假装正常放歌稳住歹徒，并暗中报警"
+    weight: 30
+misconceptions:
+  - trigger: "她的丈夫就是歹徒"
+    nudge: "重点不在丈夫身份，而在她打电话时身边的处境。"
+hints:
+  - "她为什么不直接打 110，而要打给电台点歌？"
+  - "主持人为什么“什么也没戳穿，照常放歌”？"
+host_opening: "电波穿过凌晨的城市，温柔的祝福里藏着无声的 SOS。"

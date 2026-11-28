@@ -1,0 +1,33 @@
+id: "last-train-glasses"
+title: "隧道里的尖叫"
+author: "OneFav"
+size: "quick"
+category: "清汤"
+difficulty: 2
+tags: ["列车", "误解", "反转"]
+content_warning: []
+presentation:
+  theme: "classic"
+  font: "serif"
+  accent: "amber"
+surface: |
+  男子做完眼科手术后坐火车回家，一路上都开心得合不拢嘴。
+  列车驶入一段漫长的 {muted:山间隧道} 时，车厢里忽然陷入漆黑。
+  几秒后，他发出一声绝望的尖叫，拉开车门跳了下去。
+bottom: |
+  男子原本双目失明，刚刚接受完复明手术、拆下纱布重见光明。
+  火车钻进没有开灯的隧道后眼前瞬间一片漆黑，他以为自己的眼睛又失明了，绝望之下选择轻生。
+key_facts:
+  - id: "f1"
+    fact: "男子原本失明，刚做完复明手术重见光明"
+    weight: 50
+  - id: "f2"
+    fact: "隧道漆黑让他误以为自己再次失明"
+    weight: 50
+misconceptions:
+  - trigger: "车厢里有凶手攻击他"
+    nudge: "车厢里很安全，伤害他的是他自己的念头。"
+hints:
+  - "他刚刚做过什么类型的手术？"
+  - "黑暗对普通人只是停电或进隧道，对他意味着什么？"
+host_opening: "铁轨轰鸣着钻进山腹，黑暗降临的那一秒，他失去了全世界。"

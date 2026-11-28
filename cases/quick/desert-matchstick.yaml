@@ -1,0 +1,33 @@
+id: "desert-matchstick"
+title: "半根火柴"
+author: "OneFav"
+size: "quick"
+category: "脑洞"
+difficulty: 2
+tags: ["经典", "荒漠", "生存"]
+content_warning: []
+presentation:
+  theme: "noir"
+  font: "mono"
+  accent: "amber"
+surface: |
+  正午的沙漠中央，人们发现了一名倒毙的男子。
+  他浑身赤裸，周围 {muted:方圆十公里} 没有任何脚印、车辙或水源。
+  法医掰开他紧握的右手，里面只攥着 {amber:半根折断的火柴}。
+bottom: |
+  男子与同伴乘坐热气球飞越沙漠时气球漏气下坠。
+  众人先后扔掉了所有行李和衣物减重，仍不足以维持高度，最后决定抽签——谁抽到折断的短火柴，谁就跳下去保全其他人。他不幸抽中了那半根火柴。
+key_facts:
+  - id: "f1"
+    fact: "他原本在热气球上，因超重/漏气需要减重"
+    weight: 50
+  - id: "f2"
+    fact: "半根火柴是抽签落败的凭证，他被迫跳下热气球"
+    weight: 50
+misconceptions:
+  - trigger: "他想用火柴生火取暖或求救"
+    nudge: "火柴不是用来点火的，注意它是“折断的半根”。"
+hints:
+  - "周围没有脚印，说明他是从哪里来的？"
+  - "半根火柴在多人做残酷决定时，常常用来做什么？"
+host_opening: "烈日下没有脚印，只有从天而降的残酷抽签。"
