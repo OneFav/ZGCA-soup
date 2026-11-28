@@ -2,9 +2,11 @@
 
 三次活动共 12 道题，按活动内的出场顺序编号。同一题的文字稿、配图和 PDF 合并为一条。点击可玩题目的文件会看到汤底；想盲玩的社员可以直接在 DSH 的「汤库」里选题。
 
+这批选题主要来自 B 站 UP 主 Sz推理之夜的节目。第一场的四题、第二场的封印物案、第三场的恳求与照影庙，都能在其节目单中找到。其余题目逐条注明了能核对的节目版本。[Sz推理之夜的 B 站主页](https://space.bilibili.com/3546824214317878)
+
 | 场次 / 题号 | 题目 | 汤底核对记录 | 节目线索 |
 | --- | --- | --- | --- |
-| 一 / 1 | [生日笔记本](../cases/deep/club-1-1-birthday-notebook.yaml) | 第一次活动答案稿，笔记本对应秘典 | 原片待核 |
+| 一 / 1 | [生日笔记本](../cases/deep/club-1-1-birthday-notebook.yaml) | 第一次活动答案稿，笔记本对应秘典 | [Sz推理之夜 · 红衣怪客与神秘典籍](https://www.bilibili.com/video/BV1gjktBeEKn/) |
 | 一 / 2 | [小黑的血](../cases/quick/club-1-2-little-black.yaml) | 第一次活动答案稿，师徒对话对应驱鬼归途 | [Sz推理之夜 · 师徒篇](https://www.bilibili.com/video/BV1rvg2z3EKq/) |
 | 一 / 3 | [羞涩的维纳斯](../cases/deep/club-1-3-shy-venus.yaml) | 第一次活动答案稿，含剧情、叙事反转和推理得分点 | [Sz推理之夜 · 维纳斯篇](https://www.bilibili.com/video/BV1y5Gt6SEnm/) |
 | 一 / 4 | [胆小鬼](../cases/standard/club-1-4-coward.yaml) | 第一次活动答案稿，以对话颜色区分人物 | [Sz推理之夜 · 胆小鬼](https://www.bilibili.com/video/BV1CmLHz9EnN/) |
