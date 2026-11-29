@@ -71,6 +71,7 @@ export function normalizeCase(
       accent: raw.presentation?.accent ?? 'amber',
     },
     surface: raw.surface.trim(),
+    role_refs: raw.role_refs,
     bottom: raw.bottom.trim(),
     key_facts: normalizedFacts,
     misconceptions: raw.misconceptions ?? [],

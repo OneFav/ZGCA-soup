@@ -101,6 +101,13 @@
       "maxLength": 3000,
       "description": "The full hidden solution."
     },
+    "role_refs": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "enum": ["narrator", "red", "amber", "cyan", "emerald", "violet", "muted"] },
+      "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 240 },
+      "description": "Host-only narrator and speaker identities scoped to this puzzle."
+    },
     "key_facts": {
       "type": "array",
       "minItems": 1,

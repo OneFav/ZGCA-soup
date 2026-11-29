@@ -231,6 +231,7 @@ export class CaseStore {
         stats: statsCases[item.id],
         localStatus: session ? session.status : 'unplayed',
         localProgress: session?.progress ?? 0,
+        localQuestionCount: session?.history.length ?? 0,
         localGrade: session?.revealData?.grade,
       };
     });

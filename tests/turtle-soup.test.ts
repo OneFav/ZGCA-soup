@@ -11,6 +11,7 @@ import {
 } from '../plugin/src/markup-parser.js';
 import { CaseStore } from '../plugin/src/case-store.js';
 import { HostEngine, calculateGrade, extractJsonObject } from '../plugin/src/host-engine.js';
+import { CLARIFICATION_PROMPTS, clarificationToken } from '../plugin/src/types.js';
 import { PlaytestEngine } from '../plugin/src/playtest-engine.js';
 import { validateYamlDraft } from '../plugin/src/github-pr.js';
 import { createTurtleSoupHandler } from '../plugin/src/index.js';
@@ -60,6 +61,9 @@ describe('Case Validation, Index Build & PR Preview', () => {
     const rawIndex = JSON.parse(fs.readFileSync(path.join(tmpDir, 'index.json'), 'utf8'));
     expect(rawIndex.cases[0].bottom).toBeUndefined();
     expect(rawIndex.cases[0].key_facts).toBeUndefined();
+    expect(rawIndex.cases.every((item: object) => !('role_refs' in item))).toBe(true);
+    const notebook = cases.find(c => c.id === 'club-1-1-birthday-notebook')!;
+    expect(notebook.role_refs?.amber).toContain('特蕾莎');
     expect(fs.existsSync(path.join(tmpDir, 'cases', 'midnight-elevator.json'))).toBe(true);
   });
 
@@ -150,6 +154,53 @@ describe('HostEngine & PlaytestEngine', () => {
     expect(req.messages.at(-1)?.content).not.toContain('节日');
   });
 
+  it('resumes multiple clarifications as one question, preserves the color context and rejects stale replies', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soup-clarify-'));
+    const options = { localDistDir: judgeDist, disableRemote: true, dataDir };
+    const store = new CaseStore(options);
+    const soup = (await store.getCaseById('club-1-1-birthday-notebook'))!;
+    const first = store.createInitialSession(soup);
+    const clarify = (kind: string) => JSON.stringify({
+      verdict: 'clarify', clarification_kind: kind, reply: '私密信息', newly_unlocked_fact_ids: [], auto_solved: false,
+    });
+    const complete = vi.fn<LlmClient['complete']>()
+      .mockResolvedValueOnce(clarify('person'))
+      .mockResolvedValueOnce(clarify('time'))
+      .mockRejectedValueOnce(new ModelCallError('连接中断'))
+      .mockResolvedValueOnce(JSON.stringify({ verdict: 'yes', newly_unlocked_fact_ids: [], auto_solved: false }))
+      .mockResolvedValueOnce(JSON.stringify({ verdict: 'no', newly_unlocked_fact_ids: [], auto_solved: false }));
+    const engine = new HostEngine({ mode: 'dsh-llm', complete });
+    const ask = await engine.ask(soup, first, '他死了吗？');
+    const firstToken = clarificationToken(ask.session.history[0]);
+    expect(ask.turn.reply).toBe(CLARIFICATION_PROMPTS.person);
+    expect(ask.session).toMatchObject({ progress: 0, status: 'playing', hintsRemaining: 3, unlockedFacts: [] });
+    store.saveSession(ask.session);
+    const reloaded = new CaseStore(options).getSession(soup.id)!;
+    const second = await engine.ask(soup, reloaded, '黄字。', undefined, firstToken);
+    expect(second.session.history).toHaveLength(1);
+    const secondToken = clarificationToken(second.session.history[0]);
+    expect(secondToken).not.toBe(firstToken);
+    await expect(engine.ask(soup, second.session, '重复提交', undefined, firstToken)).rejects.toThrow('已更新');
+    await expect(engine.ask(soup, second.session, '广场那一刻', undefined, secondToken)).rejects.toThrow('连接中断');
+    const answered = await engine.ask(soup, second.session, '广场上的结局', undefined, secondToken);
+    const [entry] = answered.session.history;
+    expect(answered.session.history).toHaveLength(1);
+    expect(entry).toMatchObject({ id: ask.session.history[0].id, question: '他死了吗？', verdict: 'yes',
+      clarifications: [{ prompt: CLARIFICATION_PROMPTS.person, answer: '黄字。' }, { prompt: CLARIFICATION_PROMPTS.time, answer: '广场上的结局' }] });
+    const req = complete.mock.calls.at(-1)![0];
+    expect(req.system).toContain('{amber:');
+    expect(req.system).toContain(soup.role_refs!.amber);
+    expect(req.messages[0].content).toContain('他死了吗？');
+    expect(req.messages[0].content).toContain('黄字。');
+    expect(req.messages[0].content).toContain('广场上的结局');
+    expect(req.messages[0].content).not.toContain('私密信息');
+    const independent = await engine.ask(soup, second.session, '蓝字死了吗？', undefined, null);
+    expect(independent.session.history).toHaveLength(2);
+    expect(independent.session.history[1].question).toBe('蓝字死了吗？');
+    store.saveSession(answered.session);
+    expect((await store.getCatalog()).cases.find(c => c.id === soup.id)?.localQuestionCount).toBe(1);
+  });
+
   it('keeps a solved game at 100% while players ask follow-ups before revealing', async () => {
     const store = new CaseStore({ localDistDir: judgeDist, disableRemote: true, dataDir: judgeDist });
     const soup = (await store.getCaseById('midnight-elevator'))!;
@@ -167,6 +218,9 @@ describe('HostEngine & PlaytestEngine', () => {
 
   it.each([
     '不一定，可能有关。',
+    '{"verdict":"clarify","clarification_kind":"person","newly_unlocked_fact_ids":["f1"],"auto_solved":false}',
+    '{"verdict":"clarify","clarification_kind":"time","newly_unlocked_fact_ids":[],"auto_solved":true}',
+    '{"verdict":"clarify","clarification_kind":"invented","newly_unlocked_fact_ids":[],"auto_solved":false}',
     '{"verdict":"unknown","reply":"不一定","newly_unlocked_fact_ids":[],"auto_solved":false}',
     '{"verdict":"no","reply":"不是","newly_unlocked_fact_ids":["f1"],"auto_solved":false}',
     '{"verdict":"yes","reply":"是","newly_unlocked_fact_ids":[],"auto_solved":"false"}',
@@ -312,5 +366,26 @@ describe('HTTP API Router (/api/turtle-soup/*)', () => {
     });
     expect(rev.json.reveal.bottom).toContain('雨伞');
     expect(rev.json.session.unlockedFacts).toEqual(saved.unlockedFacts);
+
+    const caseId = 'club-1-1-birthday-notebook';
+    const postAsk = (question: string, replyTo?: string | null) =>
+      callApi('POST', '/api/turtle-soup/session/ask', { caseId, question, replyTo });
+    complete.mockResolvedValueOnce(JSON.stringify({
+      verdict: 'clarify', clarification_kind: 'outcome', newly_unlocked_fact_ids: [], auto_solved: false,
+    }));
+    const pending = await postAsk('黄字本来应该死了吗？');
+    expect(pending.status).toBe(200);
+    expect(pending.json.turn.reply).toBe(CLARIFICATION_PROMPTS.outcome);
+    expect(pending.json.session.role_refs).toBeUndefined();
+    const resumed = await callApi('POST', '/api/turtle-soup/session/start', { caseId });
+    expect(resumed.json.session.history).toEqual(pending.json.session.history);
+    const token = clarificationToken(resumed.json.session.history[0]);
+    complete.mockResolvedValueOnce(JSON.stringify({ verdict: 'yes', newly_unlocked_fact_ids: [], auto_solved: false }));
+    const resolved = await postAsk('实际结局。', token);
+    expect(resolved.json.session.history).toHaveLength(1);
+    expect(resolved.json.session.history[0].reply).toBe('是');
+    expect((await postAsk('重复补充。', token)).status).toBe(409);
+    const catalog = await callApi('GET', '/api/turtle-soup/catalog');
+    expect(catalog.json.cases.find((item: { id: string }) => item.id === caseId).localQuestionCount).toBe(1);
   });
 });

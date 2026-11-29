@@ -1,6 +1,6 @@
 import yaml from 'js-yaml';
 import { HostEngine, calculateProgress, extractJsonObject } from './host-engine.js';
-import { containsRawHtml, parseSurfaceMarkup, stripSurfaceMarkup } from './markup-parser.js';
+import { containsRawHtml, parseSurfaceMarkup } from './markup-parser.js';
 import type { LlmClient } from './llm-adapter.js';
 import type {
   AuthorAssistResult,
@@ -30,6 +30,7 @@ function normalizeDraftToCase(raw: RawTurtleSoupCase): NormalizedTurtleSoupCase 
       accent: raw.presentation?.accent ?? 'amber',
     },
     surface: raw.surface,
+    role_refs: raw.role_refs,
     bottom: raw.bottom,
     key_facts: raw.key_facts.map((kf, idx) => ({
       id: kf.id ?? `f${idx + 1}`,
@@ -93,7 +94,7 @@ export class PlaytestEngine {
       '你是资深海龟汤（情境推理）编辑，擅长把作者的一句话灵感润色为结构化 YAML 案例。',
       '请严格只输出合法的 YAML 内容（不要包在解释文字里），包含以下字段：',
       'id (kebab-case 英文), title (2~20字), author, size (quick|standard|deep), category (清汤|红汤|黑汤|变格|脑洞), difficulty (1~5), tags (最多5个), content_warning (数组),',
-      'presentation: { theme: classic|crimson|noir|note|rule, font: sans|serif|mono|handwriting, accent: red|amber|emerald|cyan|violet|zinc },',
+      '若使用颜色区分人物，请在 role_refs 按颜色标签填写说话者，并用 narrator 注明叙述者。presentation: { theme: classic|crimson|noir|note|rule, font: sans|serif|mono|handwriting, accent: red|amber|emerald|cyan|violet|zinc },',
       'surface (支持安全行内标记 {red:...} {amber:...} {cyan:...} {mono:...} {serif:...} {hand:...} {strike:...} {shake:...}，严禁 HTML),',
       'bottom (完整严谨的真相), key_facts (数组，每项含 id/fact/weight，权重之和100), misconceptions (trigger/nudge数组), hints (2~3条渐进提示), host_opening。',
     ].join('\n');
@@ -146,7 +147,6 @@ export class PlaytestEngine {
     }
 
     const soup = normalizeDraftToCase(rawCase);
-    const plainSurface = stripSurfaceMarkup(soup.surface);
     const roundsLimit = Math.min(Math.max(maxRounds, 3), 8);
 
     const history: QaHistoryEntry[] = [];
@@ -178,11 +178,11 @@ export class PlaytestEngine {
 
         const guesserOut = await this.llm.complete({
           system:
-            '你是一名正在玩海龟汤的聪明玩家。你完全不知道汤底，只能根据汤面和历史问答，提出 1 个简洁精准的是非题（不超过30字）。只输出问题本身，不要多余解释。',
+            '你是一名正在玩海龟汤的聪明玩家。你完全不知道汤底，只能根据汤面和历史问答，提出 1 个简洁精准的是非题（不超过30字）。如上一轮主持人要求澄清，直接补充你指的人物、原句或时间点。只输出本轮发言。',
           messages: [
             {
               role: 'user',
-              content: `【汤面】\n${plainSurface}\n\n【历史问答】\n${qaLog}\n\n请提出第 ${round} 个是非题：`,
+              content: `【汤面】\n${soup.surface}\n\n【历史问答】\n${qaLog}\n\n请提出第 ${round} 个是非题：`,
             },
           ],
           maxTokens: 80,
@@ -205,6 +205,7 @@ export class PlaytestEngine {
         unlockedIds,
         question,
         signal,
+        history.at(-1)?.verdict === 'clarify',
       );
 
       for (const id of turn.newly_unlocked_fact_ids) {
@@ -290,7 +291,7 @@ export class PlaytestEngine {
             role: 'user',
             content: [
               `汤名：${soup.title}（标定规模=${soup.size}，标定难度=${soup.difficulty}）`,
-              `汤面：${plainSurface}`,
+              `汤面：${soup.surface}`,
               `汤底：${soup.bottom}`,
               `试玩结果：共 ${roundsPlayed} 轮，是否破案=${solved}，最终还原度=${finalProgress}%`,
               `试玩记录：\n${transcript.map((t) => `R${t.round} Q:${t.question} -> [${t.verdict}] ${t.reply} (${t.progress}%)`).join('\n')}`,

@@ -1,10 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { CaseStore } from './case-store.js';
 import { GitHubCommunityService, validateYamlDraft } from './github-pr.js';
-import { HostEngine } from './host-engine.js';
+import { HostEngine, StaleQuestionError } from './host-engine.js';
 import { createDshLlmClient, ModelCallError, type LlmClient } from './llm-adapter.js';
 import { PlaytestEngine } from './playtest-engine.js';
-import { HOST_ANSWER, type ReactionSubmitRequest, type SoupSessionState, type SubmitPrRequest } from './types.js';
+import { playerReply, type ReactionSubmitRequest, type SoupSessionState, type SubmitPrRequest } from './types.js';
 
 export * from './types.js';
 export * from './markup-parser.js';
@@ -45,7 +45,7 @@ function playerSession(session: SoupSessionState): SoupSessionState {
     ...session,
     hostOpening: session.revealData ? session.hostOpening : undefined,
     unlockedFacts: session.revealData ? session.unlockedFacts : [],
-    history: session.history.map(entry => ({ ...entry, reply: HOST_ANSWER[entry.verdict] })),
+    history: session.history.map(entry => ({ ...entry, reply: playerReply(entry) })),
   };
 }
 
@@ -162,7 +162,7 @@ export function createTurtleSoupHandler(options?: {
 
       // POST /api/turtle-soup/session/ask
       if (method === 'POST' && subPath === '/session/ask') {
-        const body = await readJsonBody<{ caseId?: string; question?: string }>(req);
+        const body = await readJsonBody<{ caseId?: string; question?: string; replyTo?: string | null }>(req);
         if (!body.caseId || !body.question?.trim()) {
           return sendJson(res, 400, { error: '请提供 caseId 和非空 question' });
         }
@@ -171,7 +171,11 @@ export function createTurtleSoupHandler(options?: {
         if (!soup) return sendJson(res, 404, { error: '案例不存在' });
 
         const current = store.getSession(soup.id) ?? store.createInitialSession(soup);
-        const result = await host.ask(soup, current, body.question.trim());
+        if (body.replyTo != null && typeof body.replyTo !== 'string') {
+          return sendJson(res, 400, { error: '追问标识无效' });
+        }
+        const result = await host.ask(soup, current, body.question.trim(), undefined, body.replyTo);
+        if (store.getSession(soup.id) !== current) throw new StaleQuestionError('对局已更新，请从题库重新进入本题后再试。');
         store.saveSession(result.session);
         return sendJson(res, 200, { turn: result.turn, newlyUnlockedFacts: [], session: playerSession(result.session) });
       }
@@ -186,6 +190,7 @@ export function createTurtleSoupHandler(options?: {
 
         const current = store.getSession(soup.id) ?? store.createInitialSession(soup);
         const result = await host.getHint(soup, current);
+        if (store.getSession(soup.id) !== current) throw new StaleQuestionError('对局已更新，请从题库重新进入本题后再试。');
         store.saveSession(result.session);
         return sendJson(res, 200, { ...result, session: playerSession(result.session) });
       }
@@ -200,6 +205,7 @@ export function createTurtleSoupHandler(options?: {
 
         const current = store.getSession(soup.id) ?? store.createInitialSession(soup);
         const result = await host.reveal(soup, current);
+        if (store.getSession(soup.id) !== current) throw new StaleQuestionError('对局已更新，请从题库重新进入本题后再试。');
         store.saveSession(result.session);
         return sendJson(res, 200, { ...result, session: playerSession(result.session) });
       }
@@ -269,6 +275,7 @@ export function createTurtleSoupHandler(options?: {
 
       return sendJson(res, 404, { error: `Unknown endpoint: ${method} ${subPath}` });
     } catch (err) {
+      if (err instanceof StaleQuestionError) return sendJson(res, 409, { error: err.message });
       return sendJson(res, err instanceof ModelCallError ? err.status : 500, {
         error: err instanceof Error ? err.message : String(err),
       });

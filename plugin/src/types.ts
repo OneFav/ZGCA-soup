@@ -44,6 +44,11 @@ export interface Misconception {
   nudge: string;
 }
 
+export const ROLE_LABELS = {
+  narrator: '叙述中的“我”', amber: '黄字/橙字', cyan: '青蓝字/蓝字',
+  emerald: '绿字', red: '红字', violet: '紫字', muted: '灰字',
+} as const;
+
 export interface RawTurtleSoupCase {
   id: string;
   title: string;
@@ -56,6 +61,8 @@ export interface RawTurtleSoupCase {
   presentation?: CasePresentation;
   surface: string;
   bottom: string;
+  /** Host-only identities for the narrator and speaker colors in this case. */
+  role_refs?: Partial<Record<keyof typeof ROLE_LABELS, string>>;
   key_facts: RawKeyFact[];
   misconceptions?: Misconception[];
   hints?: string[];
@@ -105,14 +112,31 @@ export interface CaseStatsMap {
   cases: Record<string, CaseStatsEntry>;
 }
 
-export type HostVerdict = 'yes' | 'no' | 'irrelevant' | 'key';
+export type HostVerdict = 'yes' | 'no' | 'irrelevant' | 'key' | 'clarify';
 
-export const HOST_ANSWER: Record<HostVerdict, string> = {
+export const HOST_ANSWER: Record<Exclude<HostVerdict, 'clarify'>, string> = {
   yes: '是',
   no: '不是',
   irrelevant: '无关',
   key: '是',
 };
+
+// The model selects the missing information. Only these spoiler-free prompts reach the player.
+export const CLARIFICATION_PROMPTS = {
+  person: '你指的是哪位人物？可以说字体颜色，或引用一句原话。',
+  time: '你指的是故事里的哪个时间点？',
+  reference: '你指的是汤面里的哪一句或哪一段？',
+  outcome: '你问的是人物原先的预期，还是故事实际发生的结果？',
+  meaning: '你具体想确认哪件事？可以换个说法吗？',
+} as const;
+
+export function clarificationToken(entry?: QaHistoryEntry): string | undefined {
+  if (entry?.verdict === 'clarify') return `${entry.id}/${entry.clarifications?.length ?? 0}`;
+}
+
+export function playerReply(turn: { verdict: HostVerdict; reply: string }): string {
+  return turn.verdict === 'clarify' ? turn.reply : HOST_ANSWER[turn.verdict];
+}
 
 export interface HostTurnResult {
   verdict: HostVerdict;
@@ -122,6 +146,7 @@ export interface HostTurnResult {
 }
 
 export interface QaHistoryEntry {
+  clarifications?: Array<{ prompt: string; answer: string }>;
   id: string;
   question: string;
   verdict: HostVerdict;
@@ -216,5 +241,6 @@ export interface CatalogCaseItem extends CaseIndexItem {
   stats?: CaseStatsEntry;
   localStatus?: 'unplayed' | 'playing' | 'solved' | 'revealed';
   localProgress?: number;
+  localQuestionCount?: number;
   localGrade?: 'S' | 'A' | 'B';
 }

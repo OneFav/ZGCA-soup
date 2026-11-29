@@ -1,6 +1,5 @@
-import { stripSurfaceMarkup } from './markup-parser.js';
 import { ModelCallError, type LlmClient, type LlmMessage } from './llm-adapter.js';
-import { HOST_ANSWER } from './types.js';
+import { CLARIFICATION_PROMPTS, HOST_ANSWER, ROLE_LABELS, clarificationToken, playerReply } from './types.js';
 import type {
   HostTurnResult,
   KeyFact,
@@ -63,6 +62,8 @@ export function calculateGrade(
   return 'B';
 }
 
+export class StaleQuestionError extends Error {}
+
 export class HostEngine {
   constructor(private readonly llm: LlmClient) {}
 
@@ -78,7 +79,12 @@ export class HostEngine {
       '你是海龟汤主持人，负责判定玩家的是非题。',
       '',
       `【汤名】${soup.title}（${soup.category} / 难度${soup.difficulty}）`,
-      `【汤面】\n${stripSurfaceMarkup(soup.surface)}`,
+      `【汤面】\n${soup.surface}`,
+      '汤面保留原始字体标记：amber=黄/橙，cyan=青蓝，emerald=绿，red=红，violet=紫，muted=灰。颜色修饰台词或人物时，玩家可直接用颜色指代该人物。物品、数字的着色只表示强调。',
+      ...Object.entries(ROLE_LABELS).flatMap(([key, label]) => {
+        const role = soup.role_refs?.[key as keyof typeof ROLE_LABELS];
+        return role ? [`【本题指代：${label}】${role}`] : [];
+      }),
       `【完整汤底（严禁提前剧透）】\n${soup.bottom}`,
       `【核心真相节点 key_facts】\n${factsBlock}`,
       ...soup.misconceptions.map(m => `【题作者的误区说明】${m.trigger}：${m.nudge}`),
@@ -86,22 +92,26 @@ export class HostEngine {
       '【主持铁律】',
       '1. 只输出一个合法 JSON 对象，不要输出任何额外解释或 Markdown。',
       '2. 字段格式严格为：',
-      '   {"verdict":"yes|no|irrelevant|key","newly_unlocked_fact_ids":["f1"],"auto_solved":false}',
+      '   {"verdict":"yes|no|irrelevant|key|clarify","newly_unlocked_fact_ids":[],"auto_solved":false}',
+      '玩家说“黄色”“黄字的人”等，优先指对应台词的说话者。说“我”默认是故事的叙述者，明确引用台词时则是该句的发言人。“我想问”“我是指”是玩家在发言。说话者、话里提到的人、衣服的颜色要分清。角色表是私密裁判资料。',
+      '结合当前场景区分原计划、人物以为会发生的事和实际结局。口语里的“本来是不是死了”可能只是在问结局，能确定意思就直接判。若人物、时间或意思有几种合理解释且会影响答案，先返回 clarify。开局只问“他/她死了吗”且有多个候选时，不要擅自代入某人。仅因题中没有设定某个无关细节，无需追问。',
+      'clarify 时额外返回 clarification_kind（person=哪位人物，time=哪个时间点，reference=哪段原话，outcome=原先预期还是实际结果，meaning=其他含义不清），节点数组必须为空，auto_solved 必须为 false。无需输出追问正文。',
+      '遇到“玩家对上一题的补充”，请接上最后一条历史中的原问题及历次澄清，判定补全后的命题；仍不足时可继续澄清。遇到“当前独立提问”，按新问题判定。',
       '3. 每轮都按完整汤底判断当前问题的实际含义。历史问答只用于理解指代和追问，与汤底冲突时以汤底为准。',
       '4. 汤底直接支持或可明确推知的回答 yes，包括近义说法、上位概念、主题关联。问到正确的大方向就肯定，不要求玩家已经猜出具体反转。',
       '5. 与汤底矛盾的回答 no。汤底没有设定且无法推断的细节回答 irrelevant。请特别留意否定和反问。',
       '6. 只有玩家的推理已明确说出尚未解锁节点的核心事实时才回答 key，并列出相应 id。其余判定的 newly_unlocked_fact_ids 一律为空数组。',
-      '7. 仅输出判定、节点 id 和完成状态，无需生成面向玩家的文字。',
+      '7. 由程序展示判定或中性的澄清短句；请勿生成解说或夹带提示。',
       '8. 只有玩家已还原核心因果经过或解锁全部关键事实时，才将 auto_solved 设为 true。',
     ].join('\n');
   }
 
-  buildHistoryMessages(history: QaHistoryEntry[], question: string): LlmMessage[] {
-    const recent = history.slice(-MAX_HISTORY_TURNS).map(({ question, verdict }) => ({
-      question, reply: HOST_ANSWER[verdict],
+  buildHistoryMessages(history: QaHistoryEntry[], question: string, followingUp = false): LlmMessage[] {
+    const recent = history.slice(-MAX_HISTORY_TURNS).map(entry => ({
+      question: entry.question, clarifications: entry.clarifications, reply: playerReply(entry),
     }));
     const content = recent.length
-      ? JSON.stringify({ 历史问答: recent, 当前提问: question })
+      ? JSON.stringify({ 历史问答: recent, [followingUp ? '玩家对上一题的补充' : '当前独立提问']: question })
       : question;
     return [{ role: 'user', content }];
   }
@@ -112,9 +122,10 @@ export class HostEngine {
     unlockedIds: Set<string>,
     question: string,
     signal?: AbortSignal,
+    followingUp = false,
   ): Promise<HostTurnResult> {
     const system = this.buildSystemPrompt(soup, unlockedIds);
-    const messages = this.buildHistoryMessages(history, question);
+    const messages = this.buildHistoryMessages(history, question, followingUp);
     let raw: string;
     try {
       raw = await this.llm.complete({ system, messages, maxTokens: 2048, signal });
@@ -127,6 +138,15 @@ export class HostEngine {
     const verdict = parsed?.verdict;
     const ids = parsed?.newly_unlocked_fact_ids;
     const autoSolved = parsed?.auto_solved;
+    if (verdict === 'clarify' && Array.isArray(ids) && ids.length === 0 && autoSolved === false) {
+      const kind = parsed?.clarification_kind;
+      if (typeof kind === 'string' && Object.hasOwn(CLARIFICATION_PROMPTS, kind)) {
+        return {
+          verdict, reply: CLARIFICATION_PROMPTS[kind as keyof typeof CLARIFICATION_PROMPTS],
+          newly_unlocked_fact_ids: [], auto_solved: false,
+        };
+      }
+    }
     const availableIds = new Set(soup.key_facts.filter(f => !unlockedIds.has(f.id)).map(f => f.id));
     if (
       (verdict !== 'yes' && verdict !== 'no' && verdict !== 'irrelevant' && verdict !== 'key') ||
@@ -152,9 +172,15 @@ export class HostEngine {
     session: SoupSessionState,
     question: string,
     signal?: AbortSignal,
+    replyTo?: string | null,
   ): Promise<{ turn: HostTurnResult; session: SoupSessionState; newlyUnlockedFacts: KeyFact[] }> {
     const unlockedIds = new Set(session.unlockedFacts.map((f) => f.id));
-    const turn = await this.evaluateQuestion(soup, session.history, unlockedIds, question, signal);
+    const last = session.history.at(-1);
+    const pending = replyTo !== null && last?.verdict === 'clarify' ? last : undefined;
+    if (replyTo != null && clarificationToken(pending) !== replyTo) {
+      throw new StaleQuestionError('这条追问已更新，请从题库重新进入本题后继续。');
+    }
+    const turn = await this.evaluateQuestion(soup, session.history, unlockedIds, question, signal, !!pending);
 
     const newlyUnlockedFacts: KeyFact[] = [];
     for (const id of turn.newly_unlocked_fact_ids) {
@@ -173,17 +199,20 @@ export class HostEngine {
       : calculateProgress(soup.key_facts, new Set(updatedUnlocked.map((f) => f.id)));
 
     const entry: QaHistoryEntry = {
-      id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      question: question.trim(),
+      id: pending?.id ?? `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      question: pending?.question ?? question.trim(),
+      ...(pending && {
+        clarifications: [...(pending.clarifications ?? []), { prompt: pending.reply, answer: question.trim() }],
+      }),
       verdict: turn.verdict,
       reply: turn.reply,
       unlockedFactIds: newlyUnlockedFacts.map((f) => f.id),
-      timestamp: Date.now(),
+      timestamp: pending?.timestamp ?? Date.now(),
     };
 
     const nextSession: SoupSessionState = {
       ...session,
-      history: [...session.history, entry],
+      history: [...(pending ? session.history.slice(0, -1) : session.history), entry],
       unlockedFacts: updatedUnlocked,
       progress,
       status: turn.auto_solved ? 'solved' : session.status,
@@ -212,7 +241,7 @@ export class HostEngine {
 
       try {
         const prompt = [
-          `【汤面】${stripSurfaceMarkup(soup.surface)}`,
+          `【汤面】${soup.surface}`,
           `【汤底】${soup.bottom}`,
           `【玩家尚未解锁的关键线索】${lockedFacts.map((f) => f.fact).join('；') || '无'}`,
           `【已给过的提示】${session.usedHints.join(' / ') || '无'}`,

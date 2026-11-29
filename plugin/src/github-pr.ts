@@ -1,5 +1,6 @@
 import yaml from 'js-yaml';
 import { containsRawHtml, parseSurfaceMarkup } from './markup-parser.js';
+import { ROLE_LABELS } from './types.js';
 import type {
   CaseSize,
   RawTurtleSoupCase,
@@ -61,6 +62,14 @@ export function validateYamlDraft(yamlStr: string): DraftValidationResult {
     }
     const markup = parseSurfaceMarkup(parsed.surface);
     for (const e of markup.errors) errors.push(`汤面样式错误: ${e.message}`);
+  }
+  if (parsed.role_refs !== undefined) {
+    const refs = parsed.role_refs;
+    if (!refs || typeof refs !== 'object' || Array.isArray(refs) || !Object.keys(refs).length ||
+        Object.entries(refs).some(([key, role]) => !Object.hasOwn(ROLE_LABELS, key) ||
+          typeof role !== 'string' || !role.trim() || role.length > 240)) {
+      errors.push('role_refs 需要使用 narrator 或字体颜色标签，并填写相应人物。');
+    }
   }
   if (!parsed.bottom || parsed.bottom.trim().length < 10) {
     errors.push('bottom 汤底至少需要 10 个字');

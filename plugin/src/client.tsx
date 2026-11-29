@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { HOST_ANSWER } from './types.js';
+import { clarificationToken, playerReply } from './types.js';
 import { parseSurfaceMarkup } from './markup-parser.js';
 import type {
   AuthorAssistResult,
@@ -335,6 +335,7 @@ function injectStyles(): void {
 }
 
 const VERDICT_COLOR: Record<HostVerdict, string> = {
+  clarify: 'var(--ts-cyan)',
   yes: 'var(--ts-emerald)',
   key: 'var(--ts-emerald)',
   no: 'var(--ts-red)',
@@ -497,6 +498,9 @@ export function TurtleSoupOverlay(props: OverlayProps) {
   const [sortMode, setSortMode] = useState<'default' | 'hot' | 'brainburn' | 'newest'>('default');
 
   const [question, setQuestion] = useState('');
+  const [newQuestionFor, setNewQuestionFor] = useState<string | null>(null);
+  const pendingToken = clarificationToken(session?.history.at(-1));
+  const answeringClarification = !!pendingToken && pendingToken !== newQuestionFor;
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [sentReactions, setSentReactions] = useState<Record<string, string[]>>(() => {
@@ -582,7 +586,7 @@ export function TurtleSoupOverlay(props: OverlayProps) {
 
   useEffect(() => {
     qaBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [session?.history.length, session?.revealData]);
+  }, [session?.caseId, session?.updatedAt]);
 
   const handleAsk = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -593,7 +597,7 @@ export function TurtleSoupOverlay(props: OverlayProps) {
     try {
       const data = await apiJson<{ session: SoupSessionState }>('/api/turtle-soup/session/ask', {
         method: 'POST',
-        body: JSON.stringify({ caseId: session.caseId, question: q }),
+        body: JSON.stringify({ caseId: session.caseId, question: q, replyTo: answeringClarification ? pendingToken : null }),
       });
       setQuestion('');
       setSession(data.session);
@@ -860,7 +864,7 @@ export function TurtleSoupOverlay(props: OverlayProps) {
                       <span>
                         {session.category} · {'★'.repeat(session.difficulty)} · @{session.author}
                       </span>
-                      <span>还原度 {session.progress}%</span>
+                      <span>提问 {session.history.length} 次 · 还原度 {session.progress}%</span>
                     </div>
 
                     <div className="dsh-ts-progress-bar">
@@ -900,8 +904,14 @@ export function TurtleSoupOverlay(props: OverlayProps) {
                       {session.history.map((item) => (
                         <div key={item.id} className="dsh-ts-qa-item">
                           <div style={{ fontWeight: 500 }}>问：{item.question}</div>
+                          {item.clarifications?.map((exchange, index) => (
+                            <React.Fragment key={index}>
+                              <div style={{ color: VERDICT_COLOR.clarify }}>主持人：{exchange.prompt}</div>
+                              <div>补充：{exchange.answer}</div>
+                            </React.Fragment>
+                          ))}
                           <span style={{ color: VERDICT_COLOR[item.verdict], fontWeight: 600 }}>
-                            {HOST_ANSWER[item.verdict]}
+                            {playerReply(item)}
                           </span>
                         </div>
                       ))}
@@ -1019,12 +1029,21 @@ export function TurtleSoupOverlay(props: OverlayProps) {
 
               {session && !session.revealData && (
                 <form className="dsh-ts-footer" onSubmit={handleAsk}>
+                  {pendingToken && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span>{answeringClarification ? '补充上一题' : '提出新问题'}</span>
+                      <button type="button" className="dsh-ts-btn" disabled={loading}
+                        onClick={() => setNewQuestionFor(answeringClarification ? pendingToken : null)}>
+                        {answeringClarification ? '另问一题' : '返回补充'}
+                      </button>
+                    </div>
+                  )}
                   <div style={{ display: 'flex', gap: 6 }}>
                     <input
                       className="dsh-ts-input"
                       value={question}
                       onChange={(e) => setQuestion(e.target.value)}
-                      placeholder="输入你想验证的是非题"
+                      placeholder={answeringClarification ? '补充主持人刚刚询问的信息' : '输入你想验证的是非题'}
                       disabled={loading}
                     />
                     <button
@@ -1032,7 +1051,7 @@ export function TurtleSoupOverlay(props: OverlayProps) {
                       className="dsh-ts-btn dsh-ts-btn-primary"
                       disabled={loading || !question.trim()}
                     >
-                      {loading ? '…' : '提问'}
+                      {loading ? '…' : answeringClarification ? '补充' : '提问'}
                     </button>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
@@ -1136,7 +1155,7 @@ export function TurtleSoupOverlay(props: OverlayProps) {
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: 'var(--ts-muted)' }}>
                       <span>
-                        {'★'.repeat(item.difficulty)} · @{item.author}
+                        {'★'.repeat(item.difficulty)} · @{item.author} · 提问 {item.localQuestionCount ?? 0} 次
                       </span>
                       <span>
                         {item.localStatus === 'solved'
