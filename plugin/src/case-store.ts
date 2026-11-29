@@ -201,7 +201,7 @@ export class CaseStore {
       this.fetchJsonWithEtag<CaseStatsMap>(`${this.remoteBaseUrl}/stats.json`, 'stats.json'),
     ]);
 
-    if (remoteIndex && Array.isArray(remoteIndex.cases) && remoteIndex.cases.length > 0) {
+    if (remoteIndex && Array.isArray(remoteIndex.cases)) {
       this.indexCache = remoteIndex;
     }
     if (remoteStats && remoteStats.cases) {
@@ -271,6 +271,8 @@ export class CaseStore {
   }
 
   async getCaseById(caseId: string): Promise<NormalizedTurtleSoupCase | null> {
+    await this.refreshRemoteIfStale();
+    if (!this.indexCache?.cases.some(item => item.id === caseId)) return null;
     if (this.caseCache.has(caseId)) {
       return this.caseCache.get(caseId)!;
     }
@@ -342,7 +344,10 @@ export class CaseStore {
   }
 
   listSessions(): SoupSessionState[] {
-    return [...this.sessions.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+    const activeIds = new Set(this.indexCache?.cases.map(item => item.id));
+    return [...this.sessions.values()]
+      .filter(session => activeIds.has(session.caseId))
+      .sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
   saveSession(session: SoupSessionState): void {

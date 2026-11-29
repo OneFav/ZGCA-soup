@@ -93,48 +93,9 @@ ZGCA-soup/
 
 ### 3.1 YAML 字段定义
 
-```yaml
-id: "midnight-elevator"              # 必填，kebab-case，全库唯一，需与文件名一致
-title: "午夜电梯"                     # 必填，2~30 字
-author: "github_username"            # 必填，GitHub 用户名
-size: "quick"                        # 必填，枚举: quick | standard | deep
-category: "红汤"                      # 必填，枚举: 清汤 | 红汤 | 黑汤 | 变格 | 脑洞
-difficulty: 3                        # 必填，整数 1~5
-tags: ["密室", "反转"]                # 可选，最多 5 个标签
-content_warning: []                  # 可选，如 ["微恐", "血腥"]
+每题单独保存为 `cases/<size>/<id>.yaml`，文件名与 `id` 一致。必填字段包括题名、作者、规模、类别、难度、汤面、汤底和关键事实。`surface` 支持安全行内样式，`bottom` 与 `key_facts` 供主持人判题。关键事实可指定权重，合计为 100。
 
-presentation:                        # 可选，缺省则使用 classic 主题
-  theme: "crimson"                   # classic | crimson | noir | note | rule
-  font: "serif"                      # sans | serif | mono | handwriting
-  accent: "red"                      # red | amber | emerald | cyan | violet | zinc
-
-surface: |                           # 必填，汤面正文，支持安全行内样式标记
-  每天凌晨 {mono:00:15}，男子都会独自乘电梯回 {amber:20楼}。
-  只要窗外下着雨，他就能直达家门；
-  可一旦是晴天，他总会在 {red:10楼} 停下，再一步步走上楼梯……
-
-bottom: |                            # 必填，完整汤底真相
-  男子个子很矮，平时够不到 20 楼的按钮，只能按到 10 楼；
-  下雨天他带着雨伞，可以用雨伞顶到 20 楼按钮。
-
-key_facts:                           # 必填，核心真相节点（quick 1~3条，deep 可至 8 条）
-  - id: "f1"                         # 可选，省略时构建脚本自动按 f1/f2... 补全
-    fact: "男子身高较矮，手够不到高层按钮"
-    weight: 50                       # 可选，省略时均分 100
-  - id: "f2"
-    fact: "雨天携带的雨伞充当了按按钮的延长工具"
-    weight: 50
-
-misconceptions:                      # 可选，常见误区引导
-  - trigger: "电梯故障或停电"
-    nudge: "电梯好得很，问题不在电梯，在人身上。"
-
-hints:                               # 可选，分级提示（由浅入深）
-  - "想想雨天他出门会多带什么东西？"
-  - "不是他不想按 20 楼，而是客观条件限制了他。"
-
-host_opening: "欢迎来到午夜海龟汤馆，细节藏在电梯里……"  # 可选，自定义开场白
-```
+完整字段与取值见 [案例 Schema](../schema/case.schema.json)。[《小黑的血》](../cases/quick/club-1-2-little-black.yaml) 给出可直接对照的快汤样例，包含汤底、关键事实、权重和渐进提示。
 
 ### 3.2 编译产物拆分（轻量与按需加载）
 - `dist/index.json`：仅包含元数据 + `surface` + `presentation` + `discussion_url`（不含 `bottom` 与 `key_facts`，单条约 300B，1000 个汤 gzip 后仅约 60KB，客户端秒级加载列表与筛选）。

@@ -15,7 +15,6 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const CASES_DIR = path.join(ROOT_DIR, 'cases');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
-const DIST_CASES_DIR = path.join(DIST_DIR, 'cases');
 const DISCUSSIONS_MAP_PATH = path.join(DIST_DIR, 'discussions.json');
 
 export interface DiscussionLinkInfo {
@@ -141,6 +140,14 @@ export function buildIndex(options?: {
     });
   }
 
+  // An incremental build must publish the same case files as a clean build.
+  const activeIds = new Set(indexItems.map(item => item.id));
+  for (const entry of fs.readdirSync(outCasesDir, { withFileTypes: true })) {
+    if (entry.isFile() && entry.name.endsWith('.json') && !activeIds.has(entry.name.slice(0, -5))) {
+      fs.unlinkSync(path.join(outCasesDir, entry.name));
+    }
+  }
+
   const indexPayload = {
     version: 1,
     generatedAt: new Date().toISOString(),
@@ -150,9 +157,13 @@ export function buildIndex(options?: {
 
   fs.writeFileSync(path.join(outDir, 'index.json'), JSON.stringify(indexPayload, null, 2), 'utf8');
 
-  // Ensure stats.json exists with empty defaults if not yet synced
+  // Keep existing reaction counts only for cases that are still published.
   const statsPath = path.join(outDir, 'stats.json');
-  if (!fs.existsSync(statsPath)) {
+  if (fs.existsSync(statsPath)) {
+    const stats = JSON.parse(fs.readFileSync(statsPath, 'utf8')) as CaseStatsMap;
+    stats.cases = Object.fromEntries(Object.entries(stats.cases).filter(([id]) => activeIds.has(id)));
+    fs.writeFileSync(statsPath, JSON.stringify(stats, null, 2), 'utf8');
+  } else {
     const emptyStats: CaseStatsMap = {
       updatedAt: new Date().toISOString(),
       cases: Object.fromEntries(

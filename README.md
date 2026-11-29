@@ -2,7 +2,7 @@
 
 > 嵌入 DeepSeek Harness (`dsh`) 的极简“摸鱼喝汤”微交互小组件 + 基于 GitHub PR 社区自治的零后端海龟汤案例库。
 
-桌游社三次活动的 12 道题已按场次编目。6 道有可核对的汤底，和原有 12 道案例一起收进插件；另外 6 道保留汤面待补。[查看活动题单、出处和收录状态](./docs/club-cases.md)
+桌游社三次活动的 12 道题已按场次编目。其中 6 道已有可核对的汤底，已收进插件。其余 6 道保留汤面待补。[查看活动题单、出处和收录状态](./docs/club-cases.md)
 
 ## 特性一览
 
@@ -23,10 +23,10 @@
 
 ## 快速开始
 
-已构建的插件包内含客户端、主持服务和 18 道可离线读取的汤。可以直接在终端安装到 Web profile，然后启动 DSH，点击右下角的 🐢。
+已构建的插件包内含客户端、主持服务和 6 道可离线读取的桌游社海龟汤。可以直接在终端安装到 Web profile，然后启动 DSH，点击右下角的 🐢。
 
 ```bash
-dsh plugin --profile web add https://github.com/OneFav/ZGCA-soup/releases/download/v0.1.4/onefav-dsh-turtle-soup-0.1.4.tgz
+dsh plugin --profile web add https://github.com/OneFav/ZGCA-soup/releases/download/v0.1.5/onefav-dsh-turtle-soup-0.1.5.tgz
 dsh web
 ```
 

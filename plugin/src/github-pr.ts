@@ -37,7 +37,7 @@ export function validateYamlDraft(yamlStr: string): DraftValidationResult {
   }
 
   if (!parsed.id || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(parsed.id)) {
-    errors.push('id 必填且必须为小写 kebab-case（如 midnight-elevator）');
+    errors.push('id 必填且必须为小写 kebab-case（如 club-1-2-little-black）');
   }
   if (!parsed.title || parsed.title.trim().length < 2 || parsed.title.trim().length > 30) {
     errors.push('title 必填，长度需在 2~30 字之间');

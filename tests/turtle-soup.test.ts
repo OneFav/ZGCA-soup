@@ -45,17 +45,17 @@ describe('Safe Inline Markup Parser', () => {
 });
 
 describe('Case Validation, Index Build & PR Preview', () => {
-  it('validates all 12 curated seed cases with zero issues', () => {
+  it('validates all published cases with zero issues', () => {
     const res = validateAllCases();
     expect(res.ok).toBe(true);
-    expect(res.checkedCount).toBeGreaterThanOrEqual(12);
+    expect(res.checkedCount).toBeGreaterThanOrEqual(6);
     expect(res.issues).toEqual([]);
   });
 
   it('builds dist/index.json without leaking bottom or key_facts', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-ts-dist-'));
     const { indexItems, cases } = buildIndex({ outDir: tmpDir });
-    expect(indexItems.length).toBeGreaterThanOrEqual(12);
+    expect(indexItems.length).toBeGreaterThanOrEqual(6);
     expect(cases.length).toBe(indexItems.length);
 
     const rawIndex = JSON.parse(fs.readFileSync(path.join(tmpDir, 'index.json'), 'utf8'));
@@ -64,13 +64,47 @@ describe('Case Validation, Index Build & PR Preview', () => {
     expect(rawIndex.cases.every((item: object) => !('role_refs' in item))).toBe(true);
     const notebook = cases.find(c => c.id === 'club-1-1-birthday-notebook')!;
     expect(notebook.role_refs?.amber).toContain('特蕾莎');
-    expect(fs.existsSync(path.join(tmpDir, 'cases', 'midnight-elevator.json'))).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, 'cases', 'club-1-2-little-black.json'))).toBe(true);
+  });
+
+  it('drops retired case files and stats when rebuilding a previous distribution', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'soup-rebuild-'));
+    const { indexItems } = buildIndex({ outDir: dir });
+    const kept = indexItems[0].id;
+    const statsPath = path.join(dir, 'stats.json');
+    const stats = JSON.parse(fs.readFileSync(statsPath, 'utf8'));
+    stats.cases[kept].likes = 9;
+    stats.cases['retired-case'] = stats.cases[kept];
+    fs.writeFileSync(statsPath, JSON.stringify(stats));
+    const oldFile = path.join(dir, 'cases', 'retired-case.json');
+    fs.writeFileSync(oldFile, '{}');
+    buildIndex({ outDir: dir });
+    expect(fs.existsSync(oldFile)).toBe(false);
+    const rebuilt = JSON.parse(fs.readFileSync(statsPath, 'utf8'));
+    expect(rebuilt.cases['retired-case']).toBeUndefined();
+    expect(rebuilt.cases[kept].likes).toBe(9);
+  });
+
+  it('omits withdrawn cases from saved games and direct lookup even with a cached copy', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'soup-withdrawn-'));
+    const { cases } = buildIndex({ outDir: dir });
+    const opts = { localDistDir: dir, dataDir: path.join(dir, 'saves'), disableRemote: true };
+    const store = new CaseStore(opts);
+    const kept = store.createInitialSession(cases[0]);
+    const oldId = 'retired-case';
+    store.saveSession({ ...kept, caseId: oldId });
+    fs.mkdirSync(path.join(opts.dataDir, 'cases'), { recursive: true });
+    fs.writeFileSync(path.join(opts.dataDir, 'cases', oldId + '.json'), JSON.stringify({ ...cases[0], id: oldId }));
+    const reopened = new CaseStore(opts);
+    expect(reopened.listSessions().map(s => s.caseId)).toEqual([kept.caseId]);
+    expect(await reopened.getCaseById(oldId)).toBeNull();
+    expect((await reopened.getCaseById(kept.caseId))?.id).toBe(kept.caseId);
   });
 
   it('renders blind-play PR preview with spoiler details block', () => {
-    const md = renderPrPreviewMarkdown(['cases/quick/midnight-elevator.yaml']);
+    const md = renderPrPreviewMarkdown(['cases/quick/club-1-2-little-black.yaml']);
     expect(md).toContain('<!-- dsh-turtle-soup-preview -->');
-    expect(md).toContain('午夜电梯');
+    expect(md).toContain('小黑的血');
     expect(md).toContain('<details>');
     expect(md).toContain('点击展开汤底');
   });
@@ -93,7 +127,7 @@ describe('HostEngine & PlaytestEngine', () => {
       async complete() {
         return JSON.stringify({
           verdict: 'key',
-          reply: '是！非常关键，你发现了他的身高秘密！',
+          reply: '是！你发现了徒弟弄错的东西！',
           newly_unlocked_fact_ids: ['f1'],
           auto_solved: false,
         });
@@ -105,16 +139,16 @@ describe('HostEngine & PlaytestEngine', () => {
       dataDir: path.join(tmpDist, 'data'),
       disableRemote: true,
     });
-    const soup = (await store.getCaseById('midnight-elevator'))!;
+    const soup = (await store.getCaseById('club-1-2-little-black'))!;
     const engine = new HostEngine(mockLlm);
 
     let session = store.createInitialSession(soup);
-    const askRes = await engine.ask(soup, session, '他是不是个子很矮够不到20楼按钮？');
+    const askRes = await engine.ask(soup, session, '徒弟是不是把墨水当成了黑狗血？');
     session = askRes.session;
     expect(askRes.turn.verdict).toBe('key');
     expect(askRes.turn.reply).toBe('是');
     expect(session.history.at(-1)?.reply).toBe('是');
-    expect(session.progress).toBe(50);
+    expect(session.progress).toBe(30);
     expect(session.unlockedFacts).toHaveLength(1);
 
     const hintRes = await engine.getHint(soup, session);
@@ -123,7 +157,7 @@ describe('HostEngine & PlaytestEngine', () => {
     expect(hintRes.hint.length).toBeGreaterThan(3);
 
     const revRes = await engine.reveal(soup, session);
-    expect(revRes.reveal.bottom).toContain('雨伞');
+    expect(revRes.reveal.bottom).toContain('墨水');
     expect(['S', 'A', 'B']).toContain(revRes.reveal.grade);
   });
 
@@ -203,7 +237,7 @@ describe('HostEngine & PlaytestEngine', () => {
 
   it('keeps a solved game at 100% while players ask follow-ups before revealing', async () => {
     const store = new CaseStore({ localDistDir: judgeDist, disableRemote: true, dataDir: judgeDist });
-    const soup = (await store.getCaseById('midnight-elevator'))!;
+    const soup = (await store.getCaseById('club-1-2-little-black'))!;
     const complete = vi.fn<LlmClient['complete']>()
       .mockResolvedValueOnce(JSON.stringify({ verdict: 'key', newly_unlocked_fact_ids: ['f1'], auto_solved: true }))
       .mockResolvedValueOnce(JSON.stringify({ verdict: 'irrelevant', newly_unlocked_fact_ids: [], auto_solved: false }));
@@ -227,7 +261,7 @@ describe('HostEngine & PlaytestEngine', () => {
     '{"verdict":"key","reply":"是","newly_unlocked_fact_ids":["unknown"],"auto_solved":false}',
   ])('rejects unusable model output instead of guessing a verdict: %s', async raw => {
     const store = new CaseStore({ localDistDir: judgeDist, disableRemote: true, dataDir: judgeDist });
-    const soup = (await store.getCaseById('midnight-elevator'))!;
+    const soup = (await store.getCaseById('club-1-2-little-black'))!;
     const engine = new HostEngine({ mode: 'dsh-llm', complete: async () => raw });
     await expect(engine.evaluateQuestion(soup, [], new Set(), '是因为下雨吗？')).rejects.toThrow(ModelCallError);
   });
@@ -312,30 +346,30 @@ describe('HTTP API Router (/api/turtle-soup/*)', () => {
     const health = await callApi('GET', '/api/turtle-soup/health');
     expect(health.status).toBe(200);
     expect(health.json.ok).toBe(true);
-    expect(health.json.caseCount).toBeGreaterThanOrEqual(12);
+    expect(health.json.caseCount).toBeGreaterThanOrEqual(6);
 
     const cat = await callApi('GET', '/api/turtle-soup/catalog?size=quick');
-    expect(cat.json.cases.length).toBeGreaterThanOrEqual(6);
+    expect(cat.json.cases.map((item: { id: string }) => item.id)).toContain('club-1-2-little-black');
 
     const start = await callApi('POST', '/api/turtle-soup/session/start', {
-      caseId: 'midnight-elevator',
+      caseId: 'club-1-2-little-black',
     });
-    expect(start.json.session.caseId).toBe('midnight-elevator');
+    expect(start.json.session.caseId).toBe('club-1-2-little-black');
 
-    const savedAtStart = store.getSession('midnight-elevator');
+    const savedAtStart = store.getSession('club-1-2-little-black');
     complete.mockRejectedValueOnce(new ModelCallError('主持模型无法认证，请检查模型凭据后重试。', 503));
     const failed = await callApi('POST', '/api/turtle-soup/session/ask', {
-      caseId: 'midnight-elevator', question: '他身高较矮吗？',
+      caseId: 'club-1-2-little-black', question: '徒弟拿错东西了吗？',
     });
     expect(failed.status).toBe(503);
     expect(failed.json.turn).toBeUndefined();
-    expect(store.getSession('midnight-elevator')).toEqual(savedAtStart);
+    expect(store.getSession('club-1-2-little-black')).toEqual(savedAtStart);
     complete.mockResolvedValueOnce(JSON.stringify({
-      verdict: 'key', reply: '是，身高很关键。', newly_unlocked_fact_ids: ['f1'], auto_solved: false,
+      verdict: 'key', reply: '是，他拿错了。', newly_unlocked_fact_ids: ['f1'], auto_solved: false,
     }));
     const ask = await callApi('POST', '/api/turtle-soup/session/ask', {
-      caseId: 'midnight-elevator',
-      question: '他是不是身高较矮，手够不到20楼按钮？',
+      caseId: 'club-1-2-little-black',
+      question: '他把墨水当成黑狗血了吗？',
     });
     expect(ask.json.session.progress).toBeGreaterThan(0);
 
@@ -346,7 +380,7 @@ describe('HTTP API Router (/api/turtle-soup/*)', () => {
     expect(ask.json.session.revealData).toBeUndefined();
 
     // Simulate resuming a session saved before verdict-only replies.
-    const saved = store.getSession('midnight-elevator')!;
+    const saved = store.getSession('club-1-2-little-black')!;
     saved.history[0].reply = '提示：下一步看看他手里拿的东西。';
     store.saveSession(saved);
     const resume = await callApi('POST', '/api/turtle-soup/session/start', { caseId: saved.caseId });
@@ -362,9 +396,9 @@ describe('HTTP API Router (/api/turtle-soup/*)', () => {
     expect(hint.json.session.unlockedFacts).toEqual([]);
     expect(hint.json.session.history[0].reply).toBe('是');
     const rev = await callApi('POST', '/api/turtle-soup/session/reveal', {
-      caseId: 'midnight-elevator',
+      caseId: 'club-1-2-little-black',
     });
-    expect(rev.json.reveal.bottom).toContain('雨伞');
+    expect(rev.json.reveal.bottom).toContain('墨水');
     expect(rev.json.session.unlockedFacts).toEqual(saved.unlockedFacts);
 
     const caseId = 'club-1-1-birthday-notebook';
