@@ -295,7 +295,7 @@ export function apply(ctx: CordisContextLike, config: TurtleSoupPluginConfig = {
   });
   const github = new GitHubCommunityService({
     owner: config.githubOwner ?? 'OneFav',
-    repo: config.githubRepo ?? 'dsh-turtle-soup',
+    repo: config.githubRepo ?? 'ZGCA-soup',
   });
   const handler = createTurtleSoupHandler({ store, llm, github });
 

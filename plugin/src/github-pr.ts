@@ -84,7 +84,7 @@ export class GitHubCommunityService {
 
   constructor(options?: { owner?: string; repo?: string; defaultBranch?: string }) {
     this.upstreamOwner = options?.owner ?? 'OneFav';
-    this.upstreamRepo = options?.repo ?? 'dsh-turtle-soup';
+    this.upstreamRepo = options?.repo ?? 'ZGCA-soup';
     this.defaultBranch = options?.defaultBranch ?? 'main';
   }
 

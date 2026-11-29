@@ -145,7 +145,7 @@ export async function syncStatsFromGitHub(options: {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const token = process.env.GITHUB_TOKEN;
-  const repoFull = process.env.GITHUB_REPOSITORY ?? 'OneFav/dsh-turtle-soup';
+  const repoFull = process.env.GITHUB_REPOSITORY ?? 'OneFav/ZGCA-soup';
   const [owner, repo] = repoFull.split('/');
   if (!token) {
     console.error('Missing GITHUB_TOKEN environment variable.');

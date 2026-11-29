@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/OneFav/dsh-turtle-soup/schema/case.schema.json",
+  "$id": "https://github.com/OneFav/ZGCA-soup/schema/case.schema.json",
   "title": "DSH Turtle Soup Case",
   "description": "Schema for community-contributed lateral thinking (Turtle Soup) puzzle YAML files.",
   "type": "object",

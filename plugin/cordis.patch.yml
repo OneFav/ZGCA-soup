@@ -4,5 +4,5 @@
       name: '@onefav/dsh-turtle-soup'
       config:
         githubOwner: OneFav
-        githubRepo: dsh-turtle-soup
-        remoteBaseUrl: https://onefav.github.io/dsh-turtle-soup
+        githubRepo: ZGCA-soup
+        remoteBaseUrl: https://onefav.github.io/ZGCA-soup

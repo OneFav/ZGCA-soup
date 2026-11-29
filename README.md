@@ -1,4 +1,4 @@
-# 🐢 DSH 海龟汤社区 (`dsh-turtle-soup`)
+# 🐢 ZGCA-soup · DSH 海龟汤社区
 
 > 嵌入 DeepSeek Harness (`dsh`) 的极简“摸鱼喝汤”微交互小组件 + 基于 GitHub PR 社区自治的零后端海龟汤案例库。
 
@@ -26,7 +26,7 @@
 已构建的插件包内含客户端、主持服务和 18 道可离线读取的汤。可以直接在终端安装到 Web profile，然后启动 DSH，点击右下角的 🐢。
 
 ```bash
-dsh plugin --profile web add https://github.com/OneFav/dsh-turtle-soup/releases/download/v0.1.2/onefav-dsh-turtle-soup-0.1.2.tgz
+dsh plugin --profile web add https://github.com/OneFav/ZGCA-soup/releases/download/v0.1.3/onefav-dsh-turtle-soup-0.1.3.tgz
 dsh web
 ```
 
@@ -35,8 +35,8 @@ dsh web
 ### 1. 本地校验与构建索引
 
 ```bash
-git clone https://github.com/OneFav/dsh-turtle-soup.git
-cd dsh-turtle-soup
+git clone https://github.com/OneFav/ZGCA-soup.git
+cd ZGCA-soup
 pnpm install --frozen-lockfile
 pnpm run validate
 pnpm run build:index

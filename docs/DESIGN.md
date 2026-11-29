@@ -10,7 +10,7 @@
 
 ```mermaid
 flowchart TB
-    subgraph GitHub["GitHub 单仓库 (dsh-turtle-soup)"]
+    subgraph GitHub["GitHub 单仓库 (ZGCA-soup)"]
         Cases["cases/**/*.yaml\n(人类 PR 案例库)"]
         CI["GitHub Actions\n1. validate-pr.yml\n2. auto-merge.yml\n3. publish-index.yml"]
         Pages["GitHub Pages / jsDelivr\ndist/index.json + cases/*.json"]
@@ -50,7 +50,7 @@ flowchart TB
 ## 2. 单仓库（Monorepo）目录结构
 
 ```text
-dsh-turtle-soup/
+ZGCA-soup/
 ├── docs/
 │   ├── PRD.md                      # 产品需求文档
 │   └── DESIGN.md                   # 技术设计文档（本文档）

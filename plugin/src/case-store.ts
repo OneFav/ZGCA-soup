@@ -51,7 +51,7 @@ export class CaseStore {
 
   constructor(options?: CaseStoreOptions) {
     this.remoteBaseUrl = (
-      options?.remoteBaseUrl ?? 'https://onefav.github.io/dsh-turtle-soup'
+      options?.remoteBaseUrl ?? 'https://onefav.github.io/ZGCA-soup'
     ).replace(/\/$/, '');
     this.dataDir = options?.dataDir ?? path.join(os.homedir(), '.dsh', 'turtle-soup');
     this.localDistDir = options?.localDistDir ?? this.detectLocalDistDir();
