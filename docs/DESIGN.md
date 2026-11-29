@@ -182,7 +182,7 @@ host_opening: "欢迎来到午夜海龟汤馆，细节藏在电梯里……"  # 
 | :--- | :--- |
 | `GET /api/turtle-soup/catalog` | 返回缓存的 `index.json` + `stats.json` + 本地已玩状态（支持按 `size/category` 筛选） |
 | `POST /api/turtle-soup/session/start` | 按 `caseId`（或 `random: true`）创建/恢复本地对局，返回汤面、样式配置与当前进度（不含汤底） |
-| `POST /api/turtle-soup/session/ask` | 提交玩家是非题，调用 `HostEngine` 返回结构化判定、1 句回复、更新后的进度与新解锁线索 |
+| `POST /api/turtle-soup/session/ask` | 提交玩家是非题，调用 `HostEngine` 返回模型判定、对应的简短答案和更新后的进度 |
 | `POST /api/turtle-soup/session/hint` | 消耗 1 张提示券，返回预设提示或 AI 动态生成的渐进提示 |
 | `POST /api/turtle-soup/session/reveal` | 结束对局，返回完整汤底、AI 复盘评级（S/A/B）与 Discussion 链接 |
 | `POST /api/turtle-soup/author/assist` | 创作模式：将作者草稿润色并生成合规 YAML + 样式建议 |
@@ -191,19 +191,19 @@ host_opening: "欢迎来到午夜海龟汤馆，细节藏在电梯里……"  # 
 
 ### 5.3 AI 主持人引擎与结构化输出合约 (`host-engine.ts`)
 
-为确保“快节奏 + 有活动感 + 精准驱动进度条”，每次玩家提问时，后端向默认模型传入：
-- **System Prompt**：汤面、汤底、全部 `key_facts`（含当前已解锁 ID 列表）、`misconceptions`、主持人短回约束（≤25 字，严禁提前剧透未提及细节）。
+每轮判题使用以下输入和输出约定。
+
+- **System Prompt**：汤面、汤底、全部 `key_facts`（含当前已解锁 ID 列表）、`misconceptions`。
 - **历史上下文裁剪**：仅保留最近 12 轮精简问答 + 已解锁线索摘要，大汤玩 40 轮也不会超出上下文或变慢。
 - **强制 JSON 输出格式**：
   ```json
   {
-    "verdict": "yes | no | irrelevant | key",
-    "reply": "是！非常关键，你已经摸到核心了！",
+    "verdict": "key",
     "newly_unlocked_fact_ids": ["f1"],
     "auto_solved": false
   }
   ```
-- 当 `newly_unlocked_fact_ids` 非空时，后端累加权重更新 `progress`（0~100%）；当所有 `key_facts` 解锁或 `auto_solved === true` 时，自动提示玩家进入「喝汤揭晓」环节。
+- 玩家问答只显示「是」「不是」「无关」。`key` 对玩家显示为「是」，对应节点在后台更新还原度。玩家点击「揭晓汤底」后即可查看结局。
 
 ### 5.4 作者 AI 盲猜试玩引擎 (`playtest-engine.ts`)
 

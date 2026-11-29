@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { HOST_ANSWER } from './types.js';
 import { parseSurfaceMarkup } from './markup-parser.js';
 import type {
   AuthorAssistResult,
@@ -304,15 +305,6 @@ const WIDGET_CSS = `
   transition: width 0.28s ease;
 }
 
-.dsh-ts-clue-pill {
-  font-size: 11.5px;
-  padding: 4px 8px;
-  border-radius: 6px;
-  background: rgba(16, 185, 129, 0.12);
-  border: 1px solid rgba(16, 185, 129, 0.28);
-  color: var(--ts-text);
-}
-
 .dsh-ts-qa-item {
   padding: 7px 9px;
   border-radius: 8px;
@@ -342,11 +334,11 @@ function injectStyles(): void {
   document.head.appendChild(style);
 }
 
-const VERDICT_BADGE: Record<HostVerdict, { label: string; color: string }> = {
-  yes: { label: '✅ 是', color: 'var(--ts-emerald)' },
-  no: { label: '❌ 不是', color: 'var(--ts-red)' },
-  irrelevant: { label: '⚪ 无关', color: 'var(--ts-muted)' },
-  key: { label: '⭐ 是，非常关键！', color: 'var(--ts-amber)' },
+const VERDICT_COLOR: Record<HostVerdict, string> = {
+  yes: 'var(--ts-emerald)',
+  key: 'var(--ts-emerald)',
+  no: 'var(--ts-red)',
+  irrelevant: 'var(--ts-muted)',
 };
 
 const SIZE_BADGE: Record<CaseSize, string> = {
@@ -606,14 +598,6 @@ export function TurtleSoupOverlay(props: OverlayProps) {
       setQuestion('');
       setSession(data.session);
       saveLocalSessionSnapshot(data.session);
-      if (data.session.status === 'solved' && !data.session.revealData) {
-        const rev = await apiJson<{ session: SoupSessionState; reveal: RevealResult }>(
-          '/api/turtle-soup/session/reveal',
-          { method: 'POST', body: JSON.stringify({ caseId: session.caseId }) },
-        );
-        setSession(rev.session);
-        saveLocalSessionSnapshot(rev.session);
-      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -891,26 +875,6 @@ export function TurtleSoupOverlay(props: OverlayProps) {
                       presentation={session.presentation}
                     />
 
-                    {session.hostOpening && session.history.length === 0 && (
-                      <div style={{ fontSize: 12, color: 'var(--ts-muted)', fontStyle: 'italic' }}>
-                        🐢 {session.hostOpening}
-                      </div>
-                    )}
-
-                    {/* Unlocked clues board */}
-                    {session.unlockedFacts.length > 0 && (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                        <div style={{ fontSize: 11.5, color: 'var(--ts-emerald)', fontWeight: 600 }}>
-                          📌 已解锁关键线索 ({session.unlockedFacts.length})
-                        </div>
-                        {session.unlockedFacts.map((f) => (
-                          <div key={f.id} className="dsh-ts-clue-pill">
-                            • {f.fact}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
                     {/* Used hints */}
                     {session.usedHints.length > 0 && (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -933,20 +897,14 @@ export function TurtleSoupOverlay(props: OverlayProps) {
 
                     {/* Q&A stream */}
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                      {session.history.map((item) => {
-                        const badge = VERDICT_BADGE[item.verdict];
-                        return (
-                          <div key={item.id} className="dsh-ts-qa-item">
-                            <div style={{ fontWeight: 500 }}>问：{item.question}</div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                              <span style={{ color: badge.color, fontWeight: 600, fontSize: 12 }}>
-                                {badge.label}
-                              </span>
-                              <span style={{ color: 'var(--ts-muted)' }}>{item.reply}</span>
-                            </div>
-                          </div>
-                        );
-                      })}
+                      {session.history.map((item) => (
+                        <div key={item.id} className="dsh-ts-qa-item">
+                          <div style={{ fontWeight: 500 }}>问：{item.question}</div>
+                          <span style={{ color: VERDICT_COLOR[item.verdict], fontWeight: 600 }}>
+                            {HOST_ANSWER[item.verdict]}
+                          </span>
+                        </div>
+                      ))}
                     </div>
 
                     {/* Reveal / Post-game card */}
@@ -985,6 +943,14 @@ export function TurtleSoupOverlay(props: OverlayProps) {
                         <div style={{ lineHeight: 1.65, whiteSpace: 'pre-wrap' }}>
                           {session.revealData.bottom}
                         </div>
+                        {session.unlockedFacts.length > 0 && (
+                          <details>
+                            <summary>已还原的线索（{session.unlockedFacts.length}）</summary>
+                            <ul>
+                              {session.unlockedFacts.map(f => <li key={f.id}>{f.fact}</li>)}
+                            </ul>
+                          </details>
+                        )}
                         <div style={{ fontSize: 12, color: 'var(--ts-muted)' }}>
                           🐢 复盘：{session.revealData.review}
                         </div>
@@ -1058,7 +1024,7 @@ export function TurtleSoupOverlay(props: OverlayProps) {
                       className="dsh-ts-input"
                       value={question}
                       onChange={(e) => setQuestion(e.target.value)}
-                      placeholder="输入是非题，如：主角的身体有特殊情况吗？"
+                      placeholder="输入你想验证的是非题"
                       disabled={loading}
                     />
                     <button

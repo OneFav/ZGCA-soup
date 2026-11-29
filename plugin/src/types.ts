@@ -107,6 +107,13 @@ export interface CaseStatsMap {
 
 export type HostVerdict = 'yes' | 'no' | 'irrelevant' | 'key';
 
+export const HOST_ANSWER: Record<HostVerdict, string> = {
+  yes: '是',
+  no: '不是',
+  irrelevant: '无关',
+  key: '是',
+};
+
 export interface HostTurnResult {
   verdict: HostVerdict;
   reply: string;

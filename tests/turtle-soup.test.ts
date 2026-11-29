@@ -108,6 +108,8 @@ describe('HostEngine & PlaytestEngine', () => {
     const askRes = await engine.ask(soup, session, '他是不是个子很矮够不到20楼按钮？');
     session = askRes.session;
     expect(askRes.turn.verdict).toBe('key');
+    expect(askRes.turn.reply).toBe('是');
+    expect(session.history.at(-1)?.reply).toBe('是');
     expect(session.progress).toBe(50);
     expect(session.unlockedFacts).toHaveLength(1);
 
@@ -129,11 +131,11 @@ describe('HostEngine & PlaytestEngine', () => {
     const soup = (await store.getCaseById('club-1-1-birthday-notebook'))!;
     const question = '与基督教有关吗？';
     const complete = vi.fn(async (_req: LlmCompleteRequest) => JSON.stringify({
-      verdict: 'yes', reply: '是。', newly_unlocked_fact_ids: [], auto_solved: false,
+      verdict: 'yes', newly_unlocked_fact_ids: [], auto_solved: false,
     }));
     const engine = new HostEngine({ mode: 'dsh-llm', complete });
     let session = store.createInitialSession(soup);
-    session.history.push({ id: 'legacy', question, verdict: 'no', reply: '不是。', timestamp: 1, unlockedFactIds: [] });
+    session.history.push({ id: 'legacy', question, verdict: 'no', reply: '不是。再想想节日。', timestamp: 1, unlockedFactIds: [] });
     for (let i = 0; i < 2; i++) {
       const result = await engine.ask(soup, session, question);
       expect(result.turn.verdict).toBe('yes');
@@ -144,7 +146,23 @@ describe('HostEngine & PlaytestEngine', () => {
     const req = complete.mock.calls[0][0];
     expect(req.system).toContain(soup.bottom);
     expect(req.messages.at(-1)?.content).toContain(question);
-    expect(req.messages.at(-1)?.content).toContain('不是。');
+    expect(req.messages.at(-1)?.content).toContain('不是');
+    expect(req.messages.at(-1)?.content).not.toContain('节日');
+  });
+
+  it('keeps a solved game at 100% while players ask follow-ups before revealing', async () => {
+    const store = new CaseStore({ localDistDir: judgeDist, disableRemote: true, dataDir: judgeDist });
+    const soup = (await store.getCaseById('midnight-elevator'))!;
+    const complete = vi.fn<LlmClient['complete']>()
+      .mockResolvedValueOnce(JSON.stringify({ verdict: 'key', newly_unlocked_fact_ids: ['f1'], auto_solved: true }))
+      .mockResolvedValueOnce(JSON.stringify({ verdict: 'irrelevant', newly_unlocked_fact_ids: [], auto_solved: false }));
+    const engine = new HostEngine({ mode: 'dsh-llm', complete });
+    const solved = await engine.ask(soup, store.createInitialSession(soup), '我还原得对吗？');
+    const next = await engine.ask(soup, solved.session, '那天他带了硬币吗？');
+    expect(next.turn.reply).toBe('无关');
+    expect(next.session.status).toBe('solved');
+    expect(next.session.progress).toBe(100);
+    expect(next.session.revealData).toBeUndefined();
   });
 
   it.each([
@@ -250,13 +268,14 @@ describe('HTTP API Router (/api/turtle-soup/*)', () => {
     });
     expect(start.json.session.caseId).toBe('midnight-elevator');
 
+    const savedAtStart = store.getSession('midnight-elevator');
     complete.mockRejectedValueOnce(new ModelCallError('主持模型无法认证，请检查模型凭据后重试。', 503));
     const failed = await callApi('POST', '/api/turtle-soup/session/ask', {
       caseId: 'midnight-elevator', question: '他身高较矮吗？',
     });
     expect(failed.status).toBe(503);
     expect(failed.json.turn).toBeUndefined();
-    expect(store.getSession('midnight-elevator')).toEqual(start.json.session);
+    expect(store.getSession('midnight-elevator')).toEqual(savedAtStart);
     complete.mockResolvedValueOnce(JSON.stringify({
       verdict: 'key', reply: '是，身高很关键。', newly_unlocked_fact_ids: ['f1'], auto_solved: false,
     }));
@@ -266,9 +285,32 @@ describe('HTTP API Router (/api/turtle-soup/*)', () => {
     });
     expect(ask.json.session.progress).toBeGreaterThan(0);
 
+    expect(ask.json.turn.reply).toBe('是');
+    expect(ask.json.newlyUnlockedFacts).toEqual([]);
+    expect(ask.json.session.unlockedFacts).toEqual([]);
+    expect(ask.json.session.usedHints).toEqual([]);
+    expect(ask.json.session.revealData).toBeUndefined();
+
+    // Simulate resuming a session saved before verdict-only replies.
+    const saved = store.getSession('midnight-elevator')!;
+    saved.history[0].reply = '提示：下一步看看他手里拿的东西。';
+    store.saveSession(saved);
+    const resume = await callApi('POST', '/api/turtle-soup/session/start', { caseId: saved.caseId });
+    const list = await callApi('GET', '/api/turtle-soup/sessions');
+    for (const session of [resume.json.session, list.json.sessions[0]]) {
+      expect(session.history[0].reply).toBe('是');
+      expect(session.unlockedFacts).toEqual([]);
+      expect(session.hostOpening).toBeUndefined();
+      expect(session.progress).toBe(saved.progress);
+    }
+    const hint = await callApi('POST', '/api/turtle-soup/session/hint', { caseId: saved.caseId });
+    expect(hint.json.session.usedHints).toEqual([hint.json.hint]);
+    expect(hint.json.session.unlockedFacts).toEqual([]);
+    expect(hint.json.session.history[0].reply).toBe('是');
     const rev = await callApi('POST', '/api/turtle-soup/session/reveal', {
       caseId: 'midnight-elevator',
     });
     expect(rev.json.reveal.bottom).toContain('雨伞');
+    expect(rev.json.session.unlockedFacts).toEqual(saved.unlockedFacts);
   });
 });

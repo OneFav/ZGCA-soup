@@ -4,7 +4,7 @@ import { GitHubCommunityService, validateYamlDraft } from './github-pr.js';
 import { HostEngine } from './host-engine.js';
 import { createDshLlmClient, ModelCallError, type LlmClient } from './llm-adapter.js';
 import { PlaytestEngine } from './playtest-engine.js';
-import type { ReactionSubmitRequest, SubmitPrRequest } from './types.js';
+import { HOST_ANSWER, type ReactionSubmitRequest, type SoupSessionState, type SubmitPrRequest } from './types.js';
 
 export * from './types.js';
 export * from './markup-parser.js';
@@ -38,6 +38,15 @@ interface CordisContextLike {
   get?: (name: string) => unknown;
   inject?: (deps: string[], callback: (ctx: CordisContextLike) => void) => void;
   effect?: (callback: () => (() => void) | void, label?: string) => void;
+}
+
+function playerSession(session: SoupSessionState): SoupSessionState {
+  return {
+    ...session,
+    hostOpening: session.revealData ? session.hostOpening : undefined,
+    unlockedFacts: session.revealData ? session.unlockedFacts : [],
+    history: session.history.map(entry => ({ ...entry, reply: HOST_ANSWER[entry.verdict] })),
+  };
 }
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
@@ -117,7 +126,7 @@ export function createTurtleSoupHandler(options?: {
 
       // GET /api/turtle-soup/sessions
       if (method === 'GET' && subPath === '/sessions') {
-        return sendJson(res, 200, { sessions: store.listSessions() });
+        return sendJson(res, 200, { sessions: store.listSessions().map(playerSession) });
       }
 
       // POST /api/turtle-soup/session/start
@@ -148,7 +157,7 @@ export function createTurtleSoupHandler(options?: {
 
         const existing = store.getSession(soup.id);
         const session = existing ?? store.createInitialSession(soup);
-        return sendJson(res, 200, { session });
+        return sendJson(res, 200, { session: playerSession(session) });
       }
 
       // POST /api/turtle-soup/session/ask
@@ -164,7 +173,7 @@ export function createTurtleSoupHandler(options?: {
         const current = store.getSession(soup.id) ?? store.createInitialSession(soup);
         const result = await host.ask(soup, current, body.question.trim());
         store.saveSession(result.session);
-        return sendJson(res, 200, result);
+        return sendJson(res, 200, { turn: result.turn, newlyUnlockedFacts: [], session: playerSession(result.session) });
       }
 
       // POST /api/turtle-soup/session/hint
@@ -178,7 +187,7 @@ export function createTurtleSoupHandler(options?: {
         const current = store.getSession(soup.id) ?? store.createInitialSession(soup);
         const result = await host.getHint(soup, current);
         store.saveSession(result.session);
-        return sendJson(res, 200, result);
+        return sendJson(res, 200, { ...result, session: playerSession(result.session) });
       }
 
       // POST /api/turtle-soup/session/reveal
@@ -192,7 +201,7 @@ export function createTurtleSoupHandler(options?: {
         const current = store.getSession(soup.id) ?? store.createInitialSession(soup);
         const result = await host.reveal(soup, current);
         store.saveSession(result.session);
-        return sendJson(res, 200, result);
+        return sendJson(res, 200, { ...result, session: playerSession(result.session) });
       }
 
       // POST /api/turtle-soup/reaction

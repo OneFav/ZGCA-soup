@@ -1,5 +1,6 @@
 import { stripSurfaceMarkup } from './markup-parser.js';
 import { ModelCallError, type LlmClient, type LlmMessage } from './llm-adapter.js';
+import { HOST_ANSWER } from './types.js';
 import type {
   HostTurnResult,
   KeyFact,
@@ -39,12 +40,6 @@ export function extractJsonObject(raw: string): Record<string, unknown> | null {
   return null;
 }
 
-function clampReply(reply: string, maxLen = 25): string {
-  const clean = reply.replace(/\s+/g, ' ').trim();
-  if (clean.length <= maxLen) return clean;
-  return `${clean.slice(0, maxLen - 1)}…`;
-}
-
 export function calculateProgress(allFacts: KeyFact[], unlockedIds: Set<string>): number {
   const totalWeight = allFacts.reduce((sum, f) => sum + f.weight, 0);
   if (totalWeight <= 0) return 0;
@@ -79,37 +74,31 @@ export class HostEngine {
       )
       .join('\n');
 
-    const misconceptionsBlock =
-      soup.misconceptions.length > 0
-        ? soup.misconceptions.map((m) => `- 若玩家猜「${m.trigger}」→ 轻引导：「${m.nudge}」`).join('\n')
-        : '（无）';
-
     return [
-      '你是一位富有氛围感、反应敏捷的海龟汤（情境推理）AI 主持人。',
-      '你的职责是根据下方真相回答玩家的是非题，并严格以 JSON 格式输出。',
+      '你是海龟汤主持人，负责判定玩家的是非题。',
       '',
       `【汤名】${soup.title}（${soup.category} / 难度${soup.difficulty}）`,
       `【汤面】\n${stripSurfaceMarkup(soup.surface)}`,
       `【完整汤底（严禁提前剧透）】\n${soup.bottom}`,
       `【核心真相节点 key_facts】\n${factsBlock}`,
-      `【常见误区（结合完整问意判断）】\n${misconceptionsBlock}`,
+      ...soup.misconceptions.map(m => `【题作者的误区说明】${m.trigger}：${m.nudge}`),
       '',
       '【主持铁律】',
       '1. 只输出一个合法 JSON 对象，不要输出任何额外解释或 Markdown。',
       '2. 字段格式严格为：',
-      '   {"verdict":"yes|no|irrelevant|key","reply":"不超过25字的俏皮/有氛围感短回","newly_unlocked_fact_ids":["f1"],"auto_solved":false}',
+      '   {"verdict":"yes|no|irrelevant|key","newly_unlocked_fact_ids":["f1"],"auto_solved":false}',
       '3. 每轮都按完整汤底判断当前问题的实际含义。历史问答只用于理解指代和追问，与汤底冲突时以汤底为准。',
       '4. 汤底直接支持或可明确推知的回答 yes，包括近义说法、上位概念、主题关联。问到正确的大方向就肯定，不要求玩家已经猜出具体反转。',
       '5. 与汤底矛盾的回答 no。汤底没有设定且无法推断的细节回答 irrelevant。请特别留意否定和反问。',
-      '6. 只有明确猜中尚未解锁的具体核心事实时才回答 key，并列出相应 id。其余判定的 newly_unlocked_fact_ids 一律为空数组。',
-      '7. reply 用不超过 25 个汉字直接回应当前问题，与 verdict 一致。只确认或否定玩家已经问到的内容。泛问是否有关时只需回答“是，有关。”或相应的否定，不主动给提示或点出证据。',
-      '8. 只有玩家基本完整还原真相或解锁全部关键事实时，才将 auto_solved 设为 true。',
+      '6. 只有玩家的推理已明确说出尚未解锁节点的核心事实时才回答 key，并列出相应 id。其余判定的 newly_unlocked_fact_ids 一律为空数组。',
+      '7. 仅输出判定、节点 id 和完成状态，无需生成面向玩家的文字。',
+      '8. 只有玩家已还原核心因果经过或解锁全部关键事实时，才将 auto_solved 设为 true。',
     ].join('\n');
   }
 
   buildHistoryMessages(history: QaHistoryEntry[], question: string): LlmMessage[] {
-    const recent = history.slice(-MAX_HISTORY_TURNS).map(({ question, verdict, reply }) => ({
-      question, verdict, reply,
+    const recent = history.slice(-MAX_HISTORY_TURNS).map(({ question, verdict }) => ({
+      question, reply: HOST_ANSWER[verdict],
     }));
     const content = recent.length
       ? JSON.stringify({ 历史问答: recent, 当前提问: question })
@@ -137,12 +126,11 @@ export class HostEngine {
     const parsed = extractJsonObject(raw);
     const verdict = parsed?.verdict;
     const ids = parsed?.newly_unlocked_fact_ids;
-    const reply = parsed?.reply;
     const autoSolved = parsed?.auto_solved;
     const availableIds = new Set(soup.key_facts.filter(f => !unlockedIds.has(f.id)).map(f => f.id));
     if (
       (verdict !== 'yes' && verdict !== 'no' && verdict !== 'irrelevant' && verdict !== 'key') ||
-      typeof reply !== 'string' || !reply.trim() || typeof autoSolved !== 'boolean' ||
+      typeof autoSolved !== 'boolean' ||
       !Array.isArray(ids) || !ids.every(id => typeof id === 'string' && availableIds.has(id)) ||
       (verdict === 'key') !== (ids.length > 0) ||
       (autoSolved && (verdict === 'no' || verdict === 'irrelevant'))
@@ -153,7 +141,7 @@ export class HostEngine {
     const newly = [...new Set<string>(ids)];
     return {
       verdict,
-      reply: clampReply(reply),
+      reply: HOST_ANSWER[verdict],
       newly_unlocked_fact_ids: newly,
       auto_solved: autoSolved || (newly.length > 0 && newly.length === availableIds.size),
     };
@@ -180,7 +168,7 @@ export class HostEngine {
     }
 
     const updatedUnlocked = [...session.unlockedFacts, ...newlyUnlockedFacts];
-    const progress = turn.auto_solved
+    const progress = turn.auto_solved || session.status === 'solved'
       ? 100
       : calculateProgress(soup.key_facts, new Set(updatedUnlocked.map((f) => f.id)));
 

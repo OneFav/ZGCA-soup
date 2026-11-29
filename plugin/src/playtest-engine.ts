@@ -172,7 +172,7 @@ export class PlaytestEngine {
         const qaLog =
           history.length > 0
             ? history
-                .map((h, i) => `Q${i + 1}: ${h.question}\nA${i + 1}: [${h.verdict}] ${h.reply}`)
+                .map((h, i) => `Q${i + 1}: ${h.question}\nA${i + 1}: ${h.reply}`)
                 .join('\n')
             : '（尚未提问）';
 
